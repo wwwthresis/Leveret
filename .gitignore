@@ -1,0 +1,4 @@
+# build output
+/leveret
+*.o
+*.tar.gz
