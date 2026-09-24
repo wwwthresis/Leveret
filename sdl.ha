@@ -1,0 +1,77 @@
+// Platform layer: hand-written SDL3 and SDL3_ttf bindings + event decoder.
+
+use types::c;
+
+// ---- constants ----
+
+def SDL_INIT_VIDEO: u32 = 0x00000020;
+def SDL_WINDOW_RESIZABLE: u64 = 0x20;
+
+def SDL_EVENT_QUIT: u32 = 0x100;
+def SDL_EVENT_KEY_DOWN: u32 = 0x300;
+def SDL_EVENT_TEXT_INPUT: u32 = 0x303;
+
+// SDL3 keys: ordinary ones are Unicode, special ones are scancode | (1 << 30).
+def SDLK_BACKSPACE: u32 = 0x08;
+def SDLK_TAB: u32 = 0x09;
+def SDLK_RETURN: u32 = 0x0D;
+def SDLK_DELETE: u32 = 0x7F;
+def SDLK_ESCAPE: u32 = 0x1B;
+// Letters arrive in lowercase; with Shift/CapsLock uppercase is possible too (code - 0x20).
+def SDLK_A: u32 = 0x61;
+def SDLK_C: u32 = 0x63;
+def SDLK_S: u32 = 0x73;
+def SDLK_V: u32 = 0x76;
+def SDLK_X: u32 = 0x78;
+def SDLK_Y: u32 = 0x79;
+def SDLK_Z: u32 = 0x7A;
+def SDLK_RIGHT: u32 = 0x4000004F;
+def SDLK_LEFT: u32 = 0x40000050;
+def SDLK_DOWN: u32 = 0x40000051;
+def SDLK_UP: u32 = 0x40000052;
+def SDLK_HOME: u32 = 0x4000004A;
+def SDLK_PAGEUP: u32 = 0x4000004B;
+def SDLK_END: u32 = 0x4000004D;
+def SDLK_PAGEDOWN: u32 = 0x4000004E;
+
+// Modifiers (SDL_Keymod): left/right Shift and Ctrl.
+def KMOD_SHIFT: u16 = 0x0003;
+def KMOD_CTRL: u16 = 0x00C0;
+
+// ---- types ----
+
+type color = struct { r: u8, g: u8, b: u8, a: u8 };
+type frect = struct { x: f32, y: f32, w: f32, h: f32 };
+type irect = struct { x: int, y: int, w: int, h: int };
+
+// ---- SDL ----
+
+@symbol("SDL_Init") fn sdl_init(flags: u32) bool;
+@symbol("SDL_Quit") fn sdl_quit() void;
+@symbol("SDL_CreateWindow") fn sdl_create_window(title: *const c::char, w: int, h: int, flags: u64) nullable *opaque;
+@symbol("SDL_CreateRenderer") fn sdl_create_renderer(win: *opaque, name: nullable *const c::char) nullable *opaque;
+@symbol("SDL_SetWindowTitle") fn sdl_set_window_title(win: *opaque, title: *const c::char) bool;
+@symbol("SDL_GetWindowSize") fn sdl_get_window_size(win: *opaque, w: *int, h: *int) bool;
+@symbol("SDL_StartTextInput") fn sdl_start_text_input(win: *opaque) bool;
+@symbol("SDL_PollEvent") fn sdl_poll_event(ev: *[16]u64) bool;
+@symbol("SDL_WaitEventTimeout") fn sdl_wait_event_timeout(ev: *[16]u64, timeout_ms: i32) bool;
+@symbol("SDL_GetTicks") fn sdl_get_ticks() u64;
+@symbol("SDL_free") fn sdl_free(mem: *opaque) void;
+
+// Clipboard. Set takes a NUL-terminated string. Get returns a new
+// NUL-terminated string, which must be freed via sdl_free.
+@symbol("SDL_SetClipboardText") fn sdl_set_clipboard_text(text: *const c::char) bool;
+@symbol("SDL_GetClipboardText") fn sdl_get_clipboard_text() nullable *[*]u8;
+@symbol("SDL_Delay") fn sdl_delay(ms: u32) void;
+
+@symbol("SDL_SetRenderDrawColor") fn sdl_set_render_draw_color(ren: *opaque, r: u8, g: u8, b: u8, a: u8) bool;
+@symbol("SDL_RenderClear") fn sdl_render_clear(ren: *opaque) bool;
+@symbol("SDL_RenderPresent") fn sdl_render_present(ren: *opaque) bool;
+@symbol("SDL_RenderFillRect") fn sdl_render_fill_rect(ren: *opaque, rect: *const frect) bool;
+@symbol("SDL_RenderTexture") fn sdl_render_texture(ren: *opaque, tex: *opaque, src: nullable *const frect, dst: *const frect) bool;
+@symbol("SDL_SetRenderClipRect") fn sdl_set_render_clip_rect(ren: *opaque, rect: nullable *const irect) bool;
+
+@symbol("SDL_CreateTextureFromSurface") fn sdl_create_texture_from_surface(ren: *opaque, surf: *opaque) nullable *opaque;
+@symbol("SDL_DestroyTexture") fn sdl_destroy_texture(tex: *opaque) void;
+@symbol("SDL_DestroySurface") fn sdl_destroy_surface(surf: *opaque) void;
+@symbol("SDL_GetTextureSize") fn sdl_get_texture_size(tex: *opaque, w: *f32, h: *f32) bool;
