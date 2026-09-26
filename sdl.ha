@@ -75,3 +75,75 @@ type irect = struct { x: int, y: int, w: int, h: int };
 @symbol("SDL_DestroyTexture") fn sdl_destroy_texture(tex: *opaque) void;
 @symbol("SDL_DestroySurface") fn sdl_destroy_surface(surf: *opaque) void;
 @symbol("SDL_GetTextureSize") fn sdl_get_texture_size(tex: *opaque, w: *f32, h: *f32) bool;
+
+// ---- SDL3_ttf ----
+
+@symbol("TTF_Init") fn ttf_init() bool;
+@symbol("TTF_Quit") fn ttf_quit() void;
+@symbol("TTF_OpenFont") fn ttf_open_font(file: *const c::char, ptsize: f32) nullable *opaque;
+@symbol("TTF_GetFontLineSkip") fn ttf_get_font_line_skip(font: *opaque) int;
+@symbol("TTF_RenderText_Blended") fn ttf_render_text_blended(font: *opaque, text: *const c::char, length: size, fg: color) nullable *opaque;
+@symbol("TTF_GetStringSize") fn ttf_get_string_size(font: *opaque, text: *const c::char, length: size, w: *int, h: *int) bool;
+
+// ---- events ----
+
+// Events without data.
+type signal = enum u8 {
+	// The queue is empty or the wait timed out.
+	NONE,
+	// Window close.
+	QUIT,
+	// An event the editor is not interested in (mouse, focus, etc.).
+	OTHER,
+};
+
+// Entered text (UTF-8).
+type text_event = struct { text: []u8 };
+
+// Key press: SDL3 key code and modifier mask.
+type key_event = struct { key: u32, mods: u16 };
+
+type event = (signal | text_event | key_event);
+
+// Raw SDL_Event buffer (a 128 byte union in SDL3).
+type queue = struct { raw: [16]u64 };
+
+// Decodes the event in q.raw. Little-endian layout:
+//   all events: type, bytes 0..4
+//   SDL_TextInputEvent: string pointer, bytes 24..32
+//   SDL_KeyboardEvent: key bytes 28..32, mod bytes 32..34
+fn decode_event(q: *queue) event = {
+	const kind = (q.raw[0] & 0xFFFFFFFF): u32;
+	if (kind == SDL_EVENT_QUIT) {
+		return signal::QUIT;
+	};
+	if (kind == SDL_EVENT_TEXT_INPUT) {
+		const p = q.raw[3]: uintptr: *[*]u8;
+		let n = 0z;
+		for (p[n] != 0) {
+			n += 1;
+		};
+		return text_event { text = p[0..n] };
+	};
+	if (kind == SDL_EVENT_KEY_DOWN) {
+		const key = (q.raw[3] >> 32): u32;
+		const mods = (q.raw[4] & 0xFFFF): u16;
+		return key_event { key = key, mods = mods };
+	};
+	return signal::OTHER;
+};
+
+fn poll_event(q: *queue) event = {
+	if (!sdl_poll_event(&q.raw)) {
+		return signal::NONE;
+	};
+	return decode_event(q);
+};
+
+// Waits for an event for at most timeout_ms milliseconds (0 means do not wait).
+fn wait_event(q: *queue, timeout_ms: i32) event = {
+	if (!sdl_wait_event_timeout(&q.raw, timeout_ms)) {
+		return signal::NONE;
+	};
+	return decode_event(q);
+};
