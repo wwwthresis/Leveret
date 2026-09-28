@@ -183,3 +183,203 @@ export fn remove_bytes(b: *buffer, at: size, n: size) void = {
 };
 
 // Appends the bytes of range [start, end) to out.
+export fn slice_into(b: *buffer, start: size, end: size, out: *[]u8) void = {
+	assert(start <= end && end <= b.length, "buffer::slice_into: bad range");
+	// append accepts only a name or a field, not *out, so we work
+	// with a local copy of the slice header and write it back at the end.
+	let acc = *out;
+	let pos = 0z;
+	for (let i = 0z; i < len(b.pieces) && pos < end; i += 1) {
+		const p = b.pieces[i];
+		const pend = pos + p.length;
+		if (pend > start) {
+			let from = 0z;
+			if (start > pos) {
+				from = start - pos;
+			};
+			let to = p.length;
+			if (end < pend) {
+				to = end - pos;
+			};
+			const data = piece_bytes(b, p);
+			append(acc, data[from..to]...)!;
+		};
+		pos = pend;
+	};
+	*out = acc;
+};
+
+// The whole text as one new slice (it must be freed with free).
+export fn to_bytes(b: *buffer) []u8 = {
+	let out: []u8 = [];
+	slice_into(b, 0, b.length, &out);
+	return out;
+};
+
+// Byte at position i.
+export fn byte_at(b: *buffer, i: size) u8 = {
+	assert(i < b.length, "buffer::byte_at: position is past the end of the text");
+	let pos = 0z;
+	for (let k = 0z; k < len(b.pieces); k += 1) {
+		const p = b.pieces[k];
+		if (i < pos + p.length) {
+			const data = piece_bytes(b, p);
+			return data[i - pos];
+		};
+		pos += p.length;
+	};
+	abort("buffer::byte_at: unreachable");
+};
+
+export fn line_count(b: *buffer) size = len(b.line_starts);
+
+export fn line_start(b: *buffer, n: size) size = b.line_starts[n];
+
+export fn line_end(b: *buffer, n: size) size = {
+	if (n + 1 < len(b.line_starts)) {
+		return b.line_starts[n + 1] - 1;
+	};
+	return b.length;
+};
+
+// Number of the line that contains position off (off == b.length is the last line).
+export fn line_of(b: *buffer, off: size) size = {
+	// Invariant: line_starts[lo] <= off, and hi lies outside the answer.
+	let lo = 0z;
+	let hi = len(b.line_starts);
+	for (hi - lo > 1) {
+		const mid = lo + (hi - lo) / 2;
+		if (b.line_starts[mid] <= off) {
+			lo = mid;
+		} else {
+			hi = mid;
+		};
+	};
+	return lo;
+};
+
+// Start of the previous UTF-8 character (returns 0 for off == 0).
+export fn prev_char(b: *buffer, off: size) size = {
+	if (off == 0) {
+		return 0;
+	};
+	let n = off - 1;
+	for (n > 0 && (byte_at(b, n) & 0xC0) == 0x80) {
+		n -= 1;
+	};
+	return n;
+};
+
+// Start of the next UTF-8 character (returns b.length at the end of the text).
+export fn next_char(b: *buffer, off: size) size = {
+	if (off >= b.length) {
+		return b.length;
+	};
+	let n = off + 1;
+	for (n < b.length && (byte_at(b, n) & 0xC0) == 0x80) {
+		n += 1;
+	};
+	return n;
+};
+
+// Finds the piece containing position at, and the offset within it.
+fn locate(b: *buffer, at: size) (size, size) = {
+	let pos = 0z;
+	for (let i = 0z; i < len(b.pieces); i += 1) {
+		const n = b.pieces[i].length;
+		if (at < pos + n) {
+			return (i, at - pos);
+		};
+		pos += n;
+	};
+	return (len(b.pieces), 0z);
+};
+
+fn piece_bytes(b: *buffer, p: piece) []u8 = {
+	if (p.src == source::ORIGINAL) {
+		return b.original[p.start..p.start + p.length];
+	};
+	return b.added[p.start..p.start + p.length];
+};
+
+// Rebuilds the line start index.
+fn reindex(b: *buffer) void = {
+	delete(b.line_starts[..]);
+	append(b.line_starts, 0z)!;
+	let pos = 0z;
+	for (let i = 0z; i < len(b.pieces); i += 1) {
+		const data = piece_bytes(b, b.pieces[i]);
+		for (let j = 0z; j < len(data); j += 1) {
+			if (data[j] == NL) {
+				append(b.line_starts, pos + j + 1)!;
+			};
+		};
+		pos += len(data);
+	};
+};
+
+// ---- tests: hare test buffer ----
+
+fn bytes_of(s: str) []u8 = strings::toutf8(s);
+
+fn content_is(b: *buffer, want: str) bool = {
+	const got = to_bytes(b);
+	defer free(got);
+	return bytes::equal(got, bytes_of(want));
+};
+
+@test fn insert_and_remove() void = {
+	let b = new();
+	defer finish(&b);
+	insert_bytes(&b, 0, bytes_of("hello"));
+	insert_bytes(&b, 5, bytes_of(" world"));
+	assert(content_is(&b, "hello world"));
+	insert_bytes(&b, 5, bytes_of(","));
+	assert(content_is(&b, "hello, world"));
+	remove_bytes(&b, 5, 1);
+	assert(content_is(&b, "hello world"));
+	remove_bytes(&b, 0, 6);
+	assert(content_is(&b, "world"));
+	remove_bytes(&b, 0, 5);
+	assert(content_is(&b, ""));
+	assert(b.length == 0);
+};
+
+@test fn remove_across_pieces() void = {
+	let data: []u8 = [];
+	append(data, bytes_of("0123456789")...)!;
+	let b = from_bytes(data);
+	defer finish(&b);
+	insert_bytes(&b, 5, bytes_of("abc"));
+	assert(content_is(&b, "01234abc56789"));
+	remove_bytes(&b, 3, 7);
+	assert(content_is(&b, "012789"));
+};
+
+@test fn lines() void = {
+	let b = new();
+	defer finish(&b);
+	assert(line_count(&b) == 1);
+	insert_bytes(&b, 0, bytes_of("ab\n\ncde"));
+	assert(line_count(&b) == 3);
+	assert(line_start(&b, 1) == 3);
+	assert(line_end(&b, 0) == 2);
+	assert(line_end(&b, 1) == 3);
+	assert(line_end(&b, 2) == 7);
+	assert(line_of(&b, 0) == 0);
+	assert(line_of(&b, 2) == 0);
+	assert(line_of(&b, 3) == 1);
+	assert(line_of(&b, 4) == 2);
+	assert(line_of(&b, 7) == 2);
+};
+
+@test fn utf8_steps() void = {
+	let b = new();
+	defer finish(&b);
+	insert_bytes(&b, 0, bytes_of("aαb"));
+	assert(b.length == 4);
+	assert(next_char(&b, 1) == 3);
+	assert(prev_char(&b, 3) == 1);
+	assert(next_char(&b, 4) == 4);
+	assert(prev_char(&b, 0) == 0);
+};
