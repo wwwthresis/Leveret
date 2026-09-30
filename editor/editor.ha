@@ -157,3 +157,143 @@ fn try_merge(last: *edit, rec: edit) bool = {
 	};
 	return false;
 };
+
+fn clear_redo(e: *editor) void = {
+	free_edits(e.redo_stack);
+	delete(e.redo_stack[..]);
+};
+
+// Puts the edit into the history (possibly merging).
+fn record(e: *editor, rec: edit) void = {
+	clear_redo(e);
+	if (len(rec.removed) == 0 && len(rec.inserted) == 0) {
+		free(rec.removed);
+		free(rec.inserted);
+		return;
+	};
+	if (len(e.undo_stack) > 0) {
+		let last = &e.undo_stack[len(e.undo_stack) - 1];
+		if (try_merge(last, rec)) {
+			free(rec.removed);
+			free(rec.inserted);
+			return;
+		};
+	};
+	append(e.undo_stack, rec)!;
+	if (len(e.undo_stack) > MAX_UNDO) {
+		free(e.undo_stack[0].removed);
+		free(e.undo_stack[0].inserted);
+		delete(e.undo_stack[0]);
+	};
+};
+
+// Replaces n bytes from position at with ins, records the edit in the history and puts the cursor
+// at the end of the inserted text.
+fn replace(e: *editor, at: size, n: size, ins: []u8) void = {
+	const before = e.cur;
+	let removed: []u8 = [];
+	buffer::slice_into(&e.buf, at, at + n, &removed);
+	buffer::remove_bytes(&e.buf, at, n);
+	buffer::insert_bytes(&e.buf, at, ins);
+	let inserted: []u8 = [];
+	append(inserted, ins...)!;
+
+	e.cur = at + len(ins);
+	e.anchor = e.cur;
+	e.modified = true;
+	sync_col(e);
+	record(e, edit {
+		at = at,
+		removed = removed,
+		inserted = inserted,
+		cur_before = before,
+		cur_after = e.cur,
+	});
+};
+
+// Undoes the last edit.
+export fn undo(e: *editor) void = {
+	if (len(e.undo_stack) == 0) {
+		return;
+	};
+	const last = len(e.undo_stack) - 1;
+	const rec = e.undo_stack[last];
+	delete(e.undo_stack[last]);
+	buffer::remove_bytes(&e.buf, rec.at, len(rec.inserted));
+	buffer::insert_bytes(&e.buf, rec.at, rec.removed);
+	e.cur = rec.cur_before;
+	e.anchor = e.cur;
+	e.modified = true;
+	sync_col(e);
+	append(e.redo_stack, rec)!;
+};
+
+// Returns the undone edit.
+export fn redo(e: *editor) void = {
+	if (len(e.redo_stack) == 0) {
+		return;
+	};
+	const last = len(e.redo_stack) - 1;
+	const rec = e.redo_stack[last];
+	delete(e.redo_stack[last]);
+	buffer::remove_bytes(&e.buf, rec.at, len(rec.removed));
+	buffer::insert_bytes(&e.buf, rec.at, rec.inserted);
+	e.cur = rec.cur_after;
+	e.anchor = e.cur;
+	e.modified = true;
+	sync_col(e);
+	append(e.undo_stack, rec)!;
+};
+
+// ---- editing ----
+
+export fn insert_text(e: *editor, text: []u8) void = {
+	if (len(text) == 0) {
+		return;
+	};
+	const (lo, hi) = selection(e);
+	replace(e, lo, hi - lo, text);
+};
+
+export fn insert_newline(e: *editor) void = {
+	let nl: [1]u8 = [10];
+	insert_text(e, nl[..]);
+};
+
+// Deletes the selected text (if there is any).
+export fn delete_selection(e: *editor) void = {
+	if (!has_selection(e)) {
+		return;
+	};
+	let none: []u8 = [];
+	const (lo, hi) = selection(e);
+	replace(e, lo, hi - lo, none);
+};
+
+// Backspace: erases the selection or the character left of the cursor.
+export fn backspace(e: *editor) void = {
+	if (has_selection(e)) {
+		delete_selection(e);
+		return;
+	};
+	if (e.cur == 0) {
+		return;
+	};
+	let none: []u8 = [];
+	const prev = buffer::prev_char(&e.buf, e.cur);
+	replace(e, prev, e.cur - prev, none);
+};
+
+// Delete: erases the selection or the character right of the cursor.
+export fn delete_next(e: *editor) void = {
+	if (has_selection(e)) {
+		delete_selection(e);
+		return;
+	};
+	if (e.cur >= e.buf.length) {
+		return;
+	};
+	let none: []u8 = [];
+	const next = buffer::next_char(&e.buf, e.cur);
+	replace(e, e.cur, next - e.cur, none);
+};
