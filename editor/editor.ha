@@ -297,3 +297,231 @@ export fn delete_next(e: *editor) void = {
 	const next = buffer::next_char(&e.buf, e.cur);
 	replace(e, e.cur, next - e.cur, none);
 };
+
+// ---- movement ----
+//
+// extend == true extends the selection (Shift), otherwise the selection is cleared.
+
+fn settle(e: *editor, extend: bool) void = {
+	if (!extend) {
+		e.anchor = e.cur;
+	};
+};
+
+export fn move_left(e: *editor, extend: bool) void = {
+	if (!extend && has_selection(e)) {
+		// An arrow key with a selection jumps to its start.
+		const (lo, _) = selection(e);
+		e.cur = lo;
+		e.anchor = lo;
+		sync_col(e);
+		return;
+	};
+	e.cur = buffer::prev_char(&e.buf, e.cur);
+	sync_col(e);
+	settle(e, extend);
+};
+
+export fn move_right(e: *editor, extend: bool) void = {
+	if (!extend && has_selection(e)) {
+		// An arrow key with a selection jumps to its end.
+		const (_, hi) = selection(e);
+		e.cur = hi;
+		e.anchor = hi;
+		sync_col(e);
+		return;
+	};
+	e.cur = buffer::next_char(&e.buf, e.cur);
+	sync_col(e);
+	settle(e, extend);
+};
+
+// Up by n lines, the column is remembered.
+export fn move_up(e: *editor, n: size, extend: bool) void = {
+	const line = buffer::line_of(&e.buf, e.cur);
+	if (line == 0) {
+		e.cur = 0;
+		e.want_col = 0;
+		settle(e, extend);
+		return;
+	};
+	let target = 0z;
+	if (n < line) {
+		target = line - n;
+	};
+	e.cur = offset_at(&e.buf, target, e.want_col);
+	settle(e, extend);
+};
+
+// Down by n lines, the column is remembered.
+export fn move_down(e: *editor, n: size, extend: bool) void = {
+	const line = buffer::line_of(&e.buf, e.cur);
+	const last = buffer::line_count(&e.buf) - 1;
+	if (line == last) {
+		e.cur = e.buf.length;
+		sync_col(e);
+		settle(e, extend);
+		return;
+	};
+	let target = last;
+	if (n < last - line) {
+		target = line + n;
+	};
+	e.cur = offset_at(&e.buf, target, e.want_col);
+	settle(e, extend);
+};
+
+export fn move_home(e: *editor, extend: bool) void = {
+	const line = buffer::line_of(&e.buf, e.cur);
+	e.cur = buffer::line_start(&e.buf, line);
+	e.want_col = 0;
+	settle(e, extend);
+};
+
+export fn move_end(e: *editor, extend: bool) void = {
+	const line = buffer::line_of(&e.buf, e.cur);
+	e.cur = buffer::line_end(&e.buf, line);
+	sync_col(e);
+	settle(e, extend);
+};
+
+// ---- tests: hare test editor ----
+
+fn with_text(text: str) editor = {
+	let data: []u8 = [];
+	append(data, strings::toutf8(text)...)!;
+	return new(buffer::from_bytes(data));
+};
+
+fn content_is(e: *editor, want: str) bool = {
+	const got = buffer::to_bytes(&e.buf);
+	defer free(got);
+	return bytes::equal(got, strings::toutf8(want));
+};
+
+@test fn sticky_column() void = {
+	let e = with_text("abcdef\nab\nabcdef");
+	defer finish(&e);
+	e.cur = 5;
+	e.want_col = 5;
+	move_down(&e, 1, false);
+	assert(e.cur == 9);
+	move_down(&e, 1, false);
+	assert(e.cur == 15);
+	move_up(&e, 2, false);
+	assert(e.cur == 5);
+};
+
+@test fn edges() void = {
+	let e = with_text("ab\ncd");
+	defer finish(&e);
+	move_up(&e, 1, false);
+	assert(e.cur == 0);
+	e.cur = 4;
+	move_down(&e, 1, false);
+	assert(e.cur == 5);
+	move_home(&e, false);
+	assert(e.cur == 3);
+	move_end(&e, false);
+	assert(e.cur == 5);
+};
+
+@test fn typing_and_newline() void = {
+	let e = new(buffer::new());
+	defer finish(&e);
+	insert_text(&e, strings::toutf8("ab"));
+	insert_newline(&e);
+	insert_text(&e, strings::toutf8("c"));
+	assert(content_is(&e, "ab\nc"));
+	assert(e.cur == 4);
+	assert(buffer::line_count(&e.buf) == 2);
+	backspace(&e);
+	backspace(&e);
+	assert(content_is(&e, "ab"));
+	move_left(&e, false);
+	delete_next(&e);
+	assert(content_is(&e, "a"));
+	assert(e.modified);
+};
+
+@test fn backspace_utf8() void = {
+	let e = with_text("αβ");
+	defer finish(&e);
+	e.cur = e.buf.length;
+	backspace(&e);
+	assert(e.cur == 2);
+	assert(content_is(&e, "α"));
+};
+
+@test fn selection_basics() void = {
+	let e = with_text("abc");
+	defer finish(&e);
+	move_right(&e, true);
+	move_right(&e, true);
+	assert(has_selection(&e));
+	const sel = selected_text(&e);
+	defer free(sel);
+	assert(bytes::equal(sel, strings::toutf8("ab")));
+	// An arrow key without Shift jumps to the start of the selection and clears it.
+	move_left(&e, false);
+	assert(e.cur == 0);
+	assert(!has_selection(&e));
+	select_all(&e);
+	assert(e.anchor == 0 && e.cur == 3);
+};
+
+@test fn typing_replaces_selection() void = {
+	let e = with_text("hello world");
+	defer finish(&e);
+	e.anchor = 0;
+	e.cur = 5;
+	insert_text(&e, strings::toutf8("HI"));
+	assert(content_is(&e, "HI world"));
+	assert(e.cur == 2);
+	assert(!has_selection(&e));
+	e.anchor = 3;
+	e.cur = 8;
+	backspace(&e);
+	assert(content_is(&e, "HI"));
+};
+
+@test fn undo_redo_typing() void = {
+	let e = new(buffer::new());
+	defer finish(&e);
+	insert_text(&e, strings::toutf8("a"));
+	insert_text(&e, strings::toutf8("b"));
+	insert_newline(&e);
+	insert_text(&e, strings::toutf8("c"));
+	assert(content_is(&e, "ab\nc"));
+	// Typing is merged: "ab", then "\n", then "c".
+	undo(&e);
+	assert(content_is(&e, "ab\n"));
+	undo(&e);
+	assert(content_is(&e, "ab"));
+	undo(&e);
+	assert(content_is(&e, ""));
+	assert(e.cur == 0);
+	redo(&e);
+	assert(content_is(&e, "ab"));
+	redo(&e);
+	assert(content_is(&e, "ab\n"));
+	// A new edit resets redo.
+	insert_text(&e, strings::toutf8("x"));
+	redo(&e);
+	assert(content_is(&e, "ab\nx"));
+};
+
+@test fn undo_backspace_run() void = {
+	let e = with_text("abc");
+	defer finish(&e);
+	e.cur = 3;
+	e.anchor = 3;
+	backspace(&e);
+	backspace(&e);
+	assert(content_is(&e, "a"));
+	undo(&e);
+	assert(content_is(&e, "abc"));
+	assert(e.cur == 3);
+	redo(&e);
+	assert(content_is(&e, "a"));
+};
