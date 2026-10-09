@@ -155,15 +155,24 @@ type text_event = struct { text: []u8 };
 // Key press: SDL3 key code and modifier mask.
 type key_event = struct { key: u32, mods: u16 };
 
-type event = (signal | text_event | key_event);
+// Mouse (touchpad) wheel: dy > 0 means away from you (content moves down).
+type wheel_event = struct { dx: f32, dy: f32 };
 
-// Raw SDL_Event buffer (a 128 byte union in SDL3).
+// Mouse in window coordinates (not buffer pixels). kind: 0 means motion, 1 means press, 2 means
+// release.
+type mouse_event = struct { kind: u8, button: u8, clicks: u8, x: f32, y: f32 };
+
+type event = (signal | text_event | key_event | wheel_event | mouse_event);
+
+// Buffer for a raw SDL_Event (in SDL3 this is a 128-byte union).
 type queue = struct { raw: [16]u64 };
 
-// Decodes the event in q.raw. Little-endian layout:
-//   all events: type, bytes 0..4
-//   SDL_TextInputEvent: string pointer, bytes 24..32
-//   SDL_KeyboardEvent: key bytes 28..32, mod bytes 32..34
+fn f32_from_bits(b: u32) f32 = {
+	let v = b;
+	return *(&v: *f32);
+};
+
+// Decodes an event from q.raw.
 fn decode_event(q: *queue) event = {
 	const kind = (q.raw[0] & 0xFFFFFFFF): u32;
 	if (kind == SDL_EVENT_QUIT) {
@@ -182,6 +191,34 @@ fn decode_event(q: *queue) event = {
 		const mods = (q.raw[4] & 0xFFFF): u16;
 		return key_event { key = key, mods = mods };
 	};
+	if (kind == SDL_EVENT_MOUSE_WHEEL) {
+		const f = &q.raw[3]: *[2]f32;
+		return wheel_event { dx = f[0], dy = f[1] };
+	};
+	if (kind == SDL_EVENT_MOUSE_MOTION) {
+		// state is bytes 24..28, x is 28..32, y is 32..36
+		const x = (q.raw[3] >> 32): u32;
+		const y = (q.raw[4] & 0xFFFFFFFF): u32;
+		return mouse_event { kind = 0, button = 0, clicks = 0, x = f32_from_bits(x), y = f32_from_bits(y) };
+	};
+	if (kind == SDL_EVENT_MOUSE_DOWN || kind == SDL_EVENT_MOUSE_UP) {
+		// button is byte 24, x is 28..32, y is 32..36
+		const x = (q.raw[3] >> 32): u32;
+		const y = (q.raw[4] & 0xFFFFFFFF): u32;
+		const button = (q.raw[3] & 0xFF): u8;
+		let kind_out: u8 = 2;
+		if (kind == SDL_EVENT_MOUSE_DOWN) {
+			kind_out = 1;
+		};
+		const clicks = ((q.raw[3] >> 16) & 0xFF): u8;
+		return mouse_event {
+			kind = kind_out,
+			button = button,
+			clicks = clicks,
+			x = f32_from_bits(x),
+			y = f32_from_bits(y),
+		};
+	};
 	return signal::OTHER;
 };
 
@@ -199,3 +236,9 @@ fn wait_event(q: *queue, timeout_ms: i32) event = {
 	};
 	return decode_event(q);
 };
+
+// System cursor shapes (SDL_SystemCursor).
+def CURSOR_DEFAULT: u32 = 0;
+def CURSOR_TEXT: u32 = 1;
+def CURSOR_EW_RESIZE: u32 = 7;
+def CURSOR_POINTER: u32 = 11;
