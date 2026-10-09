@@ -5,20 +5,50 @@ use types::c;
 // ---- constants ----
 
 def SDL_INIT_VIDEO: u32 = 0x00000020;
+
+// Window flags.
 def SDL_WINDOW_RESIZABLE: u64 = 0x20;
+def SDL_WINDOW_HIGH_PIXEL_DENSITY: u64 = 0x2000;
+def SDL_WINDOW_TRANSPARENT: u64 = 0x40000000;
+
+def SDL_BLENDMODE_BLEND: u32 = 0x00000001;
 
 def SDL_EVENT_QUIT: u32 = 0x100;
 def SDL_EVENT_KEY_DOWN: u32 = 0x300;
 def SDL_EVENT_TEXT_INPUT: u32 = 0x303;
+def SDL_EVENT_MOUSE_MOTION: u32 = 0x400;
+def SDL_EVENT_MOUSE_DOWN: u32 = 0x401;
+def SDL_EVENT_MOUSE_UP: u32 = 0x402;
+def SDL_EVENT_MOUSE_WHEEL: u32 = 0x403;
 
 // SDL3 keys: ordinary ones are Unicode, special ones are scancode | (1 << 30).
 def SDLK_BACKSPACE: u32 = 0x08;
 def SDLK_TAB: u32 = 0x09;
+def SDLK_SLASH: u32 = 0x2F;
+def SDLK_D: u32 = 0x64;
+def SDLK_G: u32 = 0x67;
+def SDLK_H: u32 = 0x68;
+def SDLK_EQUALS: u32 = 0x3D;
+def SDLK_PLUS: u32 = 0x2B;
+def SDLK_MINUS: u32 = 0x2D;
+def SDLK_0: u32 = 0x30;
+def SDLK_KP_PLUS: u32 = 0x40000057;
+def SDLK_KP_MINUS: u32 = 0x40000056;
+def SDLK_KP_0: u32 = 0x40000062;
 def SDLK_RETURN: u32 = 0x0D;
 def SDLK_DELETE: u32 = 0x7F;
 def SDLK_ESCAPE: u32 = 0x1B;
 // Letters arrive in lowercase; with Shift/CapsLock uppercase is possible too (code - 0x20).
 def SDLK_A: u32 = 0x61;
+def SDLK_B: u32 = 0x62;
+def SDLK_F: u32 = 0x66;
+def SDLK_N: u32 = 0x6E;
+def SDLK_T: u32 = 0x74;
+def SDLK_W: u32 = 0x77;
+def SDLK_O: u32 = 0x6F;
+def SDLK_F1: u32 = 0x4000003A;
+def SDLK_F2: u32 = 0x4000003B;
+def SDLK_F3: u32 = 0x4000003C;
 def SDLK_C: u32 = 0x63;
 def SDLK_S: u32 = 0x73;
 def SDLK_V: u32 = 0x76;
@@ -37,6 +67,7 @@ def SDLK_PAGEDOWN: u32 = 0x4000004E;
 // Modifiers (SDL_Keymod): left/right Shift and Ctrl.
 def KMOD_SHIFT: u16 = 0x0003;
 def KMOD_CTRL: u16 = 0x00C0;
+def KMOD_ALT: u16 = 0x0300;
 
 // ---- types ----
 
