@@ -75,43 +75,64 @@ type color = struct { r: u8, g: u8, b: u8, a: u8 };
 type frect = struct { x: f32, y: f32, w: f32, h: f32 };
 type irect = struct { x: int, y: int, w: int, h: int };
 
+// SDL_Vertex: position, color (float 0..1, like SDL_FColor) and texture coordinates.
+type vertex = struct {
+	x: f32, y: f32,
+	r: f32, g: f32, b: f32, a: f32,
+	tu: f32, tv: f32,
+};
+
 // ---- SDL ----
 
+@symbol("SDL_SetHint") fn sdl_set_hint(name: *const c::char, value: *const c::char) bool;
 @symbol("SDL_Init") fn sdl_init(flags: u32) bool;
 @symbol("SDL_Quit") fn sdl_quit() void;
 @symbol("SDL_CreateWindow") fn sdl_create_window(title: *const c::char, w: int, h: int, flags: u64) nullable *opaque;
 @symbol("SDL_CreateRenderer") fn sdl_create_renderer(win: *opaque, name: nullable *const c::char) nullable *opaque;
 @symbol("SDL_SetWindowTitle") fn sdl_set_window_title(win: *opaque, title: *const c::char) bool;
+@symbol("SDL_SetWindowIcon") fn sdl_set_window_icon(win: *opaque, icon: *opaque) bool;
+@symbol("SDL_CreateSystemCursor") fn sdl_create_system_cursor(id: u32) nullable *opaque;
+@symbol("SDL_SetCursor") fn sdl_set_cursor(cursor: *opaque) bool;
 @symbol("SDL_GetWindowSize") fn sdl_get_window_size(win: *opaque, w: *int, h: *int) bool;
+@symbol("SDL_GetWindowDisplayScale") fn sdl_get_window_display_scale(win: *opaque) f32;
 @symbol("SDL_StartTextInput") fn sdl_start_text_input(win: *opaque) bool;
 @symbol("SDL_PollEvent") fn sdl_poll_event(ev: *[16]u64) bool;
 @symbol("SDL_WaitEventTimeout") fn sdl_wait_event_timeout(ev: *[16]u64, timeout_ms: i32) bool;
+@symbol("SDL_GetModState") fn sdl_get_mod_state() u16;
 @symbol("SDL_GetTicks") fn sdl_get_ticks() u64;
+@symbol("SDL_GetTicksNS") fn sdl_get_ticks_ns() u64;
 @symbol("SDL_free") fn sdl_free(mem: *opaque) void;
 
 // Clipboard. Set takes a NUL-terminated string. Get returns a new
 // NUL-terminated string, which must be freed via sdl_free.
 @symbol("SDL_SetClipboardText") fn sdl_set_clipboard_text(text: *const c::char) bool;
 @symbol("SDL_GetClipboardText") fn sdl_get_clipboard_text() nullable *[*]u8;
-@symbol("SDL_Delay") fn sdl_delay(ms: u32) void;
 
+@symbol("SDL_SetRenderVSync") fn sdl_set_render_vsync(ren: *opaque, vsync: int) bool;
+@symbol("SDL_SetRenderDrawBlendMode") fn sdl_set_render_draw_blend_mode(ren: *opaque, mode: u32) bool;
+@symbol("SDL_GetCurrentRenderOutputSize") fn sdl_get_current_render_output_size(ren: *opaque, w: *int, h: *int) bool;
 @symbol("SDL_SetRenderDrawColor") fn sdl_set_render_draw_color(ren: *opaque, r: u8, g: u8, b: u8, a: u8) bool;
 @symbol("SDL_RenderClear") fn sdl_render_clear(ren: *opaque) bool;
 @symbol("SDL_RenderPresent") fn sdl_render_present(ren: *opaque) bool;
 @symbol("SDL_RenderFillRect") fn sdl_render_fill_rect(ren: *opaque, rect: *const frect) bool;
 @symbol("SDL_RenderTexture") fn sdl_render_texture(ren: *opaque, tex: *opaque, src: nullable *const frect, dst: *const frect) bool;
+@symbol("SDL_RenderGeometry") fn sdl_render_geometry(ren: *opaque, tex: nullable *opaque, verts: *const vertex, nverts: int, indices: *const int, nidx: int) bool;
 @symbol("SDL_SetRenderClipRect") fn sdl_set_render_clip_rect(ren: *opaque, rect: nullable *const irect) bool;
 
+@symbol("SDL_LoadBMP") fn sdl_load_bmp(file: *const c::char) nullable *opaque;
 @symbol("SDL_CreateTextureFromSurface") fn sdl_create_texture_from_surface(ren: *opaque, surf: *opaque) nullable *opaque;
 @symbol("SDL_DestroyTexture") fn sdl_destroy_texture(tex: *opaque) void;
 @symbol("SDL_DestroySurface") fn sdl_destroy_surface(surf: *opaque) void;
 @symbol("SDL_GetTextureSize") fn sdl_get_texture_size(tex: *opaque, w: *f32, h: *f32) bool;
+@symbol("SDL_SetTextureColorMod") fn sdl_set_texture_color_mod(tex: *opaque, r: u8, g: u8, b: u8) bool;
+@symbol("SDL_SetTextureAlphaMod") fn sdl_set_texture_alpha_mod(tex: *opaque, alpha: u8) bool;
 
 // ---- SDL3_ttf ----
 
 @symbol("TTF_Init") fn ttf_init() bool;
 @symbol("TTF_Quit") fn ttf_quit() void;
 @symbol("TTF_OpenFont") fn ttf_open_font(file: *const c::char, ptsize: f32) nullable *opaque;
+@symbol("TTF_CloseFont") fn ttf_close_font(font: *opaque) void;
 @symbol("TTF_GetFontLineSkip") fn ttf_get_font_line_skip(font: *opaque) int;
 @symbol("TTF_RenderText_Blended") fn ttf_render_text_blended(font: *opaque, text: *const c::char, length: size, fg: color) nullable *opaque;
 @symbol("TTF_GetStringSize") fn ttf_get_string_size(font: *opaque, text: *const c::char, length: size, w: *int, h: *int) bool;
