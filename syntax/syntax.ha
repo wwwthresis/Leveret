@@ -439,3 +439,298 @@ fn scan_string(
 	emit(out, seg, len(line), kind::STRING);
 	return (len(line), false);
 };
+
+fn is_quote(l: *const lang, c: u8) bool = {
+	const q = bytes_of(l.quotes);
+	for (let i = 0z; i < len(q); i += 1) {
+		if (q[i] == c) {
+			return true;
+		};
+	};
+	return false;
+};
+
+// ---- the lexer ----
+
+// Highlights one line. st is the state at its start; returns the state at its end. out is cleared
+// first and receives the spans, sorted by position.
+export fn highlight_line(l: *const lang, st0: state, line: []u8, out: *[]span) state = {
+	let acc = *out;
+	delete(acc[..]);
+	*out = acc;
+	if (l.flags & F_MARKDOWN != 0) {
+		return markdown_line(st0, line, out);
+	};
+	const nocase = l.flags & F_NOCASE != 0;
+	const n = len(line);
+	let st = st0;
+	let i = 0z;
+
+	// TOML/INI section header: the whole line.
+	if (l.flags & F_TOML != 0 && st == NORMAL) {
+		const j = next_nonspace(line, 0);
+		if (j < n && line[j] == 91) { // '['
+			emit(out, j, n, kind::KEYWORD);
+			return NORMAL;
+		};
+	};
+
+	for (i < n) {
+		// Continuations from previous lines.
+		if (st == BLOCK) {
+			const c = find(line, i, l.block_close);
+			if (c > n) {
+				emit(out, i, n, kind::COMMENT);
+				return BLOCK;
+			};
+			const e = c + len(bytes_of(l.block_close));
+			emit(out, i, e, kind::COMMENT);
+			i = e;
+			st = NORMAL;
+			continue;
+		};
+		if (st == TRIPLE_DQ || st == TRIPLE_SQ || st == BACKTICK) {
+			let d = "\"\"\"";
+			let esc = true;
+			if (st == TRIPLE_SQ) {
+				d = "'''";
+			} else if (st == BACKTICK) {
+				d = "`";
+				esc = l.flags & F_BTML == 0 || true;
+			};
+			const (e, closed) = scan_string(line, i, i, d, esc, out);
+			i = e;
+			if (closed) {
+				st = NORMAL;
+			};
+			continue;
+		};
+
+		const c = line[i];
+		if (is_space(c)) {
+			i += 1;
+			continue;
+		};
+
+		// Comments.
+		if (len(bytes_of(l.block_open)) > 0 && at(line, i, l.block_open)) {
+			const open_len = len(bytes_of(l.block_open));
+			const c2 = find(line, i + open_len, l.block_close);
+			if (c2 > n) {
+				emit(out, i, n, kind::COMMENT);
+				return BLOCK;
+			};
+			const e = c2 + len(bytes_of(l.block_close));
+			emit(out, i, e, kind::COMMENT);
+			i = e;
+			continue;
+		};
+		if (at_any(line, i, l.line_comment) > 0) {
+			emit(out, i, n, kind::COMMENT);
+			return NORMAL;
+		};
+
+		// HTML tags.
+		if (l.flags & F_HTML != 0 && c == 60) { // '<'
+			const nx = if (i + 1 < n) line[i + 1] else 0u8;
+			if (is_alpha(nx) || nx == 47 || nx == 33 || nx == 63) {
+				i = html_tag(l, line, i, out);
+				continue;
+			};
+		};
+
+		// Preprocessor: #include <x.h>, #define.
+		if (l.flags & F_PREPROC != 0 && c == 35 && next_nonspace(line, 0) == i) {
+			let j = i + 1;
+			for (j < n && is_space(line[j])) {
+				j += 1;
+			};
+			const w0 = j;
+			for (j < n && is_ident(line[j])) {
+				j += 1;
+			};
+			emit(out, i, j, kind::ATTRIBUTE);
+			if (has_word("include import", line[w0..j], false)) {
+				j = next_nonspace(line, j);
+				if (j < n && line[j] == 60) { // '<'
+					const e = find(line, j, ">");
+					if (e <= n) {
+						emit(out, j, e + 1, kind::STRING);
+						i = e + 1;
+						continue;
+					};
+				};
+			};
+			i = j;
+			continue;
+		};
+
+		// Rust attributes #[...] / #![...].
+		if (l.flags & F_HASHATTR != 0 && c == 35) {
+			let j = i + 1;
+			if (j < n && line[j] == 33) {
+				j += 1;
+			};
+			if (j < n && line[j] == 91) {
+				const e = find(line, j, "]");
+				const stop = if (e > n) n else e + 1;
+				emit(out, i, stop, kind::ATTRIBUTE);
+				i = stop;
+				continue;
+			};
+		};
+
+		// @decorator, @attribute, CSS at-rules.
+		if (l.flags & F_AT != 0 && c == 64 && i + 1 < n && is_ident_start(line[i + 1])) {
+			let j = i + 1;
+			for (j < n && (is_ident(line[j]) || line[j] == 46)) {
+				j += 1;
+			};
+			emit(out, i, j, kind::ATTRIBUTE);
+			i = j;
+			continue;
+		};
+
+		// Shell variables.
+		if (l.flags & F_DOLLAR != 0 && c == 36 && i + 1 < n) {
+			let j = i + 1;
+			if (line[j] == 123) { // '{'
+				const e = find(line, j, "}");
+				j = if (e > n) n else e + 1;
+			} else if (is_ident_start(line[j]) || is_digit(line[j]) || line[j] == 63 || line[j] == 64 || line[j] == 35) {
+				j += 1;
+				for (j < n && is_ident(line[j])) {
+					j += 1;
+				};
+			};
+			emit(out, i, j, kind::CONSTANT);
+			i = j;
+			continue;
+		};
+
+		// CSS colors, #id and .class selectors.
+		if (l.flags & F_CSS != 0 && (c == 35 || c == 46) && i + 1 < n && is_ident_start(line[i + 1]) || (l.flags & F_CSS != 0 && c == 35 && i + 1 < n && is_digit(line[i + 1]))) {
+			let j = i + 1;
+			let hex = c == 35;
+			for (j < n && (is_ident(line[j]) || line[j] == 45)) {
+				if (!is_hex(line[j])) {
+					hex = false;
+				};
+				j += 1;
+			};
+			if (hex && (j - i == 4 || j - i == 5 || j - i == 7 || j - i == 9)) {
+				emit(out, i, j, kind::NUMBER);
+			} else {
+				emit(out, i, j, kind::TYPE);
+			};
+			i = j;
+			continue;
+		};
+
+		// Strings.
+		if (is_quote(l, c)) {
+			// Python triple quotes.
+			if (l.flags & F_TRIPLE != 0 && (at(line, i, "\"\"\"") || at(line, i, "'''"))) {
+				const d = if (c == 34) "\"\"\"" else "'''";
+				const (e, closed) = scan_string(line, i, i + 3, d, true, out);
+				i = e;
+				if (!closed) {
+					return if (c == 34) TRIPLE_DQ else TRIPLE_SQ;
+				};
+				continue;
+			};
+			// Rust lifetimes: 'a (not a char literal).
+			if (l.flags & F_RUST != 0 && c == 39 && i + 1 < n && is_ident_start(line[i + 1])) {
+				let j = i + 1;
+				for (j < n && is_ident(line[j])) {
+					j += 1;
+				};
+				if (j >= n || line[j] != 39) {
+					emit(out, i, j, kind::TYPE);
+					i = j;
+					continue;
+				};
+			};
+			const first = len(*out);
+			const d = if (c == 34) "\"" else if (c == 39) "'" else "`";
+			const (e, closed) = scan_string(line, i, i + 1, d, c != 96 || true, out);
+			if (!closed && c == 96 && l.flags & F_BTML != 0) {
+				return BACKTICK;
+			};
+			// "key": in JSON / YAML.
+			if (closed && l.flags & F_KEYS != 0) {
+				const j = next_nonspace(line, e);
+				if (j < n && line[j] == 58) {
+					let acc2 = *out;
+					for (let k = first; k < len(acc2); k += 1) {
+						if (acc2[k].kind == kind::STRING) {
+							acc2[k].kind = kind::KEY;
+						};
+					};
+				};
+			};
+			i = e;
+			continue;
+		};
+
+		// Numbers.
+		if (is_digit(c) || (c == 46 && i + 1 < n && is_digit(line[i + 1]))) {
+			let j = i + 1;
+			for (j < n && (is_ident(line[j]) || (line[j] == 46 && j + 1 < n && is_digit(line[j + 1])))) {
+				j += 1;
+			};
+			emit(out, i, j, kind::NUMBER);
+			i = j;
+			continue;
+		};
+
+		// Identifiers and keywords.
+		if (is_ident_start(c)) {
+			let j = i + 1;
+			for (j < n && (is_ident(line[j]) || (l.flags & F_DASH != 0 && line[j] == 45 && j + 1 < n && is_ident_start(line[j + 1])))) {
+				j += 1;
+			};
+			const w = line[i..j];
+			let k = kind::PLAIN;
+			if (has_word(l.keywords, w, nocase)) {
+				k = kind::KEYWORD;
+			} else if (has_word(l.types, w, nocase)) {
+				k = kind::TYPE;
+			} else if (has_word(l.constants, w, nocase)) {
+				k = kind::CONSTANT;
+			} else {
+				const nx = next_nonspace(line, j);
+				const after = if (j < n) line[j] else 0u8;
+				if (l.flags & F_RUST != 0 && after == 33 && j + 1 < n && (line[j + 1] == 40 || line[j + 1] == 91 || line[j + 1] == 123)) {
+					k = kind::FUNCTION;
+					j += 1;
+				} else if (l.flags & (F_KEYS | F_EQKEY | F_CSS) != 0 && nx < n && is_key_end(l, line, nx)) {
+					k = kind::KEY;
+				} else if (j < n && after == 40) { // '(' right after the name
+					k = kind::FUNCTION;
+				} else if (is_upper(w[0]) && has_lower(w)) {
+					k = kind::TYPE;
+				} else if (len(w) >= 2 && is_all_caps(w)) {
+					k = kind::CONSTANT;
+				};
+			};
+			emit(out, i, j, k);
+			i = j;
+			continue;
+		};
+
+		// Operators.
+		if (is_operator(c)) {
+			let j = i + 1;
+			for (j < n && is_operator(line[j]) && at_any(line, j, l.line_comment) == 0) {
+				j += 1;
+			};
+			emit(out, i, j, kind::OPERATOR);
+			i = j;
+			continue;
+		};
+
+		i += 1;
+	};
+	return st;
+};
