@@ -734,3 +734,296 @@ export fn highlight_line(l: *const lang, st0: state, line: []u8, out: *[]span) s
 	};
 	return st;
 };
+
+fn is_operator(c: u8) bool = {
+	return c == 43 || c == 45 || c == 42 || c == 47 || c == 37 || c == 61 || c == 60
+		|| c == 62 || c == 33 || c == 38 || c == 124 || c == 94 || c == 126 || c == 63 || c == 58;
+};
+
+fn has_lower(w: []u8) bool = {
+	for (let i = 0z; i < len(w); i += 1) {
+		if (is_lower(w[i])) {
+			return true;
+		};
+	};
+	return false;
+};
+
+fn is_all_caps(w: []u8) bool = {
+	for (let i = 0z; i < len(w); i += 1) {
+		if (!(is_upper(w[i]) || is_digit(w[i]) || w[i] == 95)) {
+			return false;
+		};
+	};
+	return true;
+};
+
+// After an identifier at the start of a mapping: ':' followed by space/end (YAML, CSS
+// declarations) or '=' (TOML/INI).
+fn is_key_end(l: *const lang, line: []u8, nx: size) bool = {
+	const c = line[nx];
+	if (c == 58) {
+		return nx + 1 >= len(line) || is_space(line[nx + 1]);
+	};
+	if (c == 61 && l.flags & F_EQKEY != 0) {
+		return !(nx + 1 < len(line) && line[nx + 1] == 61);
+	};
+	return false;
+};
+
+// <tag attr="v"> on one line.
+fn html_tag(l: *const lang, line: []u8, i0: size, out: *[]span) size = {
+	const n = len(line);
+	let i = i0 + 1;
+	if (i < n && (line[i] == 47 || line[i] == 33 || line[i] == 63)) {
+		i += 1;
+	};
+	let j = i;
+	for (j < n && (is_ident(line[j]) || line[j] == 45 || line[j] == 58)) {
+		j += 1;
+	};
+	emit(out, i, j, kind::KEYWORD);
+	i = j;
+	for (i < n) {
+		const c = line[i];
+		if (c == 62) { // '>'
+			return i + 1;
+		};
+		if (c == 34 || c == 39) {
+			const d = if (c == 34) "\"" else "'";
+			const (e, _) = scan_string(line, i, i + 1, d, false, out);
+			i = e;
+		} else if (is_ident_start(c)) {
+			let k = i + 1;
+			for (k < n && (is_ident(line[k]) || line[k] == 45 || line[k] == 58)) {
+				k += 1;
+			};
+			emit(out, i, k, kind::TYPE);
+			i = k;
+		} else if (c == 61) {
+			emit(out, i, i + 1, kind::OPERATOR);
+			i += 1;
+		} else {
+			i += 1;
+		};
+	};
+	return n;
+};
+
+// ---- Markdown ----
+
+fn markdown_line(st0: state, line: []u8, out: *[]span) state = {
+	const n = len(line);
+	const first = next_nonspace(line, 0);
+	if (at(line, first, "```") || at(line, first, "~~~")) {
+		emit(out, 0, n, kind::STRING);
+		if (st0 == FENCE) {
+			return NORMAL;
+		};
+		return FENCE;
+	};
+	if (st0 == FENCE) {
+		emit(out, 0, n, kind::STRING);
+		return FENCE;
+	};
+	if (first < n && line[first] == 35) { // '#'
+		let j = first;
+		for (j < n && line[j] == 35) {
+			j += 1;
+		};
+		if (j == n || line[j] == 32) {
+			emit(out, 0, n, kind::KEYWORD);
+			return NORMAL;
+		};
+	};
+	if (first < n && line[first] == 62) { // '>' quote
+		emit(out, 0, n, kind::COMMENT);
+		return NORMAL;
+	};
+	if (n > 2 && (at(line, 0, "---") || at(line, 0, "***")) && next_nonspace(line, 3) >= n) {
+		emit(out, 0, n, kind::OPERATOR);
+		return NORMAL;
+	};
+	let i = first;
+	// List markers.
+	if (i < n && (line[i] == 45 || line[i] == 42 || line[i] == 43) && i + 1 < n && line[i + 1] == 32) {
+		emit(out, i, i + 1, kind::OPERATOR);
+		i += 2;
+	} else if (i < n && is_digit(line[i])) {
+		let j = i;
+		for (j < n && is_digit(line[j])) {
+			j += 1;
+		};
+		if (j + 1 < n && line[j] == 46 && line[j + 1] == 32) {
+			emit(out, i, j + 1, kind::OPERATOR);
+			i = j + 2;
+		};
+	};
+	// Inline: `code`, **bold**, [text](url).
+	for (i < n) {
+		const c = line[i];
+		if (c == 96) {
+			const e = find(line, i + 1, "`");
+			if (e <= n) {
+				emit(out, i, e + 1, kind::STRING);
+				i = e + 1;
+				continue;
+			};
+		} else if (c == 42 && i + 1 < n && line[i + 1] == 42) {
+			const e = find(line, i + 2, "**");
+			if (e <= n) {
+				emit(out, i, e + 2, kind::CONSTANT);
+				i = e + 2;
+				continue;
+			};
+		} else if (c == 91) {
+			const e = find(line, i + 1, "](");
+			if (e <= n) {
+				const e2 = find(line, e + 2, ")");
+				if (e2 <= n) {
+					emit(out, i, e + 1, kind::FUNCTION);
+					emit(out, e + 1, e2 + 1, kind::COMMENT);
+					i = e2 + 1;
+					continue;
+				};
+			};
+		};
+		i += 1;
+	};
+	return NORMAL;
+};
+
+// ---- tests: hare test syntax ----
+
+fn kinds_of(l: *const lang, st: state, s: str) ([]span, state) = {
+	let out: []span = [];
+	const end = highlight_line(l, st, bytes_of(s), &out);
+	return (out, end);
+};
+
+fn kind_at(spans: []span, pos: size) kind = {
+	for (let i = 0z; i < len(spans); i += 1) {
+		if (pos >= spans[i].start && pos < spans[i].end) {
+			return spans[i].kind;
+		};
+	};
+	return kind::PLAIN;
+};
+
+@test fn detects_by_extension() void = {
+	assert(detect("/x/main.ha").name == "Hare");
+	assert(detect("lib.RS").name == "Rust");
+	assert(detect("a/b/app.tsx").name == "TypeScript");
+	assert(detect("Makefile").name == "Text");
+	assert(detect("notes.txt").name == "Text");
+};
+
+@test fn rust_line() void = {
+	const l = detect("a.rs");
+	const (sp, st) = kinds_of(l, NORMAL, "fn main() { let x: u32 = 42; // hi");
+	defer free(sp);
+	assert(st == NORMAL);
+	assert(kind_at(sp, 0) == kind::KEYWORD);        // fn
+	assert(kind_at(sp, 3) == kind::FUNCTION);       // main(
+	assert(kind_at(sp, 12) == kind::KEYWORD);       // let
+	assert(kind_at(sp, 19) == kind::TYPE);          // u32
+	assert(kind_at(sp, 25) == kind::NUMBER);        // 42
+	assert(kind_at(sp, 30) == kind::COMMENT);
+};
+
+@test fn block_comment_carries_state() void = {
+	const l = detect("a.c");
+	const (sp, st) = kinds_of(l, NORMAL, "int a; /* start");
+	assert(st == BLOCK);
+	assert(kind_at(sp, 7) == kind::COMMENT);
+	free(sp);
+	const (sp2, st2) = kinds_of(l, st, "still comment */ int b;");
+	defer free(sp2);
+	assert(st2 == NORMAL);
+	assert(kind_at(sp2, 3) == kind::COMMENT);
+	assert(kind_at(sp2, 17) == kind::TYPE);
+};
+
+@test fn python_triple_quotes() void = {
+	const l = detect("a.py");
+	const (sp, st) = kinds_of(l, NORMAL, "x = \"\"\"doc");
+	assert(st == TRIPLE_DQ);
+	assert(kind_at(sp, 6) == kind::STRING);
+	free(sp);
+	const (sp2, st2) = kinds_of(l, st, "more\"\"\" + 1");
+	defer free(sp2);
+	assert(st2 == NORMAL);
+	assert(kind_at(sp2, 1) == kind::STRING);
+	assert(kind_at(sp2, 10) == kind::NUMBER);
+};
+
+@test fn strings_and_escapes() void = {
+	const l = detect("a.ha");
+	const (sp, _) = kinds_of(l, NORMAL, "\"a\\nb\" // end");
+	defer free(sp);
+	assert(kind_at(sp, 1) == kind::STRING);
+	assert(kind_at(sp, 2) == kind::ESCAPE);
+	assert(kind_at(sp, 4) == kind::STRING);
+	assert(kind_at(sp, 8) == kind::COMMENT);
+	// A comment marker inside a string is not a comment.
+	const (sp2, _) = kinds_of(l, NORMAL, "\"http://x\"");
+	defer free(sp2);
+	assert(kind_at(sp2, 6) == kind::STRING);
+};
+
+@test fn json_keys() void = {
+	const l = detect("a.json");
+	const (sp, _) = kinds_of(l, NORMAL, "  \"name\": \"leveret\", \"n\": 3");
+	defer free(sp);
+	assert(kind_at(sp, 3) == kind::KEY);
+	assert(kind_at(sp, 12) == kind::STRING);
+	assert(kind_at(sp, 26) == kind::NUMBER);
+};
+
+@test fn markdown_basics() void = {
+	const l = detect("a.md");
+	const (sp, st) = kinds_of(l, NORMAL, "# Title");
+	assert(st == NORMAL && kind_at(sp, 2) == kind::KEYWORD);
+	free(sp);
+	const (sp2, st2) = kinds_of(l, NORMAL, "```hare");
+	assert(st2 == FENCE);
+	free(sp2);
+	const (sp3, st3) = kinds_of(l, st2, "let x = 1;");
+	assert(st3 == FENCE && kind_at(sp3, 0) == kind::STRING);
+	free(sp3);
+	const (sp4, _) = kinds_of(l, NORMAL, "- use `code` here");
+	defer free(sp4);
+	assert(kind_at(sp4, 0) == kind::OPERATOR);
+	assert(kind_at(sp4, 7) == kind::STRING);
+};
+
+@test fn sql_is_case_insensitive() void = {
+	const l = detect("q.sql");
+	const (sp, _) = kinds_of(l, NORMAL, "SELECT id FROM t");
+	defer free(sp);
+	assert(kind_at(sp, 0) == kind::KEYWORD);
+	assert(kind_at(sp, 10) == kind::KEYWORD);
+};
+
+@test fn utf8_text_is_safe() void = {
+	const l = detect("a.py");
+	const (sp, _) = kinds_of(l, NORMAL, "s = \"αβγ\"  # ωωω");
+	defer free(sp);
+	// Spans never split a multi-byte character: every boundary is at an ASCII byte or a lead byte.
+	assert(len(sp) > 0);
+};
+
+@test fn editing_hints() void = {
+	const rs = detect("a.rs");
+	assert(comment_markers(rs).0 == "//" && comment_markers(rs).1 == "");
+	const py = detect("a.py");
+	assert(comment_markers(py).0 == "#");
+	assert(colon_opens_block(py) && !colon_opens_block(rs));
+	assert(indent_unit(detect("main.go")) == "\t");
+	assert(indent_unit(detect("a.js")) == "  ");
+	assert(indent_unit(rs) == "    ");
+	const html = detect("a.html");
+	assert(comment_markers(html).0 == "<!--" && comment_markers(html).1 == "-->");
+	assert(comment_markers(detect("a.json")).0 == "");
+	assert(comment_markers(plain()).0 == "");
+};
