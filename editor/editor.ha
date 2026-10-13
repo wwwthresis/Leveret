@@ -17,6 +17,21 @@ export type edit = struct {
 	cur_after: size,
 };
 
+// Description of the last edit.
+export type change = struct {
+	// Grows with every edit (including undo/redo); 0 means no edits yet.
+	serial: u64,
+	// Edit position in bytes.
+	at: size,
+	// What was removed (memory is owned by the editor, overwritten).
+	removed: []u8,
+	// How many bytes were inserted at the same place.
+	inserted_n: size,
+	// How many newlines were in the removed and in the inserted text.
+	removed_lines: size,
+	inserted_lines: size,
+};
+
 export type editor = struct {
 	buf: buffer::buffer,
 	// Cursor position in bytes, always on a UTF-8 character boundary.
@@ -30,6 +45,7 @@ export type editor = struct {
 	modified: bool,
 	undo_stack: []edit,
 	redo_stack: []edit,
+	last: change,
 };
 
 // Creates an editor over a buffer (the editor takes ownership of the buffer).
@@ -41,6 +57,14 @@ export fn new(buf: buffer::buffer) editor = editor {
 	modified = false,
 	undo_stack = [],
 	redo_stack = [],
+	last = change {
+		serial = 0,
+		at = 0,
+		removed = [],
+		inserted_n = 0,
+		removed_lines = 0,
+		inserted_lines = 0,
+	},
 };
 
 export fn finish(e: *editor) void = {
@@ -48,6 +72,7 @@ export fn finish(e: *editor) void = {
 	free_edits(e.redo_stack);
 	free(e.undo_stack);
 	free(e.redo_stack);
+	free(e.last.removed);
 	buffer::finish(&e.buf);
 };
 
@@ -158,6 +183,27 @@ fn try_merge(last: *edit, rec: edit) bool = {
 	return false;
 };
 
+fn count_newlines(s: []u8) size = {
+	let n = 0z;
+	for (let i = 0z; i < len(s); i += 1) {
+		if (s[i] == 10) {
+			n += 1;
+		};
+	};
+	return n;
+};
+
+// Stores the edit description for the display layer.
+fn note_change(e: *editor, at: size, removed: []u8, inserted: []u8) void = {
+	e.last.serial += 1;
+	e.last.at = at;
+	delete(e.last.removed[..]);
+	append(e.last.removed, removed...)!;
+	e.last.inserted_n = len(inserted);
+	e.last.removed_lines = count_newlines(removed);
+	e.last.inserted_lines = count_newlines(inserted);
+};
+
 fn clear_redo(e: *editor) void = {
 	free_edits(e.redo_stack);
 	delete(e.redo_stack[..]);
@@ -202,6 +248,7 @@ fn replace(e: *editor, at: size, n: size, ins: []u8) void = {
 	e.anchor = e.cur;
 	e.modified = true;
 	sync_col(e);
+	note_change(e, at, removed, inserted);
 	record(e, edit {
 		at = at,
 		removed = removed,
@@ -225,6 +272,7 @@ export fn undo(e: *editor) void = {
 	e.anchor = e.cur;
 	e.modified = true;
 	sync_col(e);
+	note_change(e, rec.at, rec.inserted, rec.removed);
 	append(e.redo_stack, rec)!;
 };
 
@@ -242,6 +290,7 @@ export fn redo(e: *editor) void = {
 	e.anchor = e.cur;
 	e.modified = true;
 	sync_col(e);
+	note_change(e, rec.at, rec.removed, rec.inserted);
 	append(e.undo_stack, rec)!;
 };
 
