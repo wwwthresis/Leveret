@@ -233,3 +233,209 @@ export fn detect(path: str) *const lang = {
 	};
 	return &plain_lang;
 };
+
+export fn name(l: *const lang) str = l.name;
+
+export fn quotes(l: *const lang) str = l.quotes;
+
+// Comment markers for the toggle-comment command: (open, close).
+export fn comment_markers(l: *const lang) (str, str) = {
+	if (l.name == "JSON") {
+		return ("", "");
+	};
+	if (len(l.line_comment) > 0) {
+		const b = bytes_of(l.line_comment);
+		let n = 0z;
+		for (n < len(b) && b[n] != 32) {
+			n += 1;
+		};
+		return (strings::fromutf8(b[..n])!, "");
+	};
+	return (l.block_open, l.block_close);
+};
+
+// One level of indentation: a tab for Go, 2 spaces for web/data languages, otherwise 4 spaces.
+export fn indent_unit(l: *const lang) str = {
+	switch (l.name) {
+	case "Go" =>
+		return "\t";
+	case "JavaScript", "TypeScript", "JSON", "YAML", "HTML", "CSS", "Lua" =>
+		return "  ";
+	case =>
+		return "    ";
+	};
+};
+
+export fn colon_opens_block(l: *const lang) bool = l.name == "Python";
+
+// ---- helpers ----
+
+fn bytes_of(s: str) []u8 = {
+	return *(&s: *[]u8);
+};
+
+fn is_digit(c: u8) bool = c >= 48 && c <= 57;
+fn is_upper(c: u8) bool = c >= 65 && c <= 90;
+fn is_lower(c: u8) bool = c >= 97 && c <= 122;
+fn is_alpha(c: u8) bool = is_upper(c) || is_lower(c);
+fn is_ident_start(c: u8) bool = is_alpha(c) || c == 95 || c >= 0x80;
+fn is_ident(c: u8) bool = is_ident_start(c) || is_digit(c);
+fn is_space(c: u8) bool = c == 32 || c == 9;
+fn is_hex(c: u8) bool = is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+
+fn lower(c: u8) u8 = {
+	if (is_upper(c)) {
+		return c + 32;
+	};
+	return c;
+};
+
+// Is w one of the space-separated words in list?
+fn has_word(list: str, w: []u8, nocase: bool) bool = {
+	const l = bytes_of(list);
+	if (len(w) == 0) {
+		return false;
+	};
+	let i = 0z;
+	for (i < len(l)) {
+		for (i < len(l) && l[i] == 32) {
+			i += 1;
+		};
+		let j = i;
+		for (j < len(l) && l[j] != 32) {
+			j += 1;
+		};
+		if (j - i == len(w)) {
+			let same = true;
+			for (let k = 0z; k < len(w); k += 1) {
+				let a = l[i + k];
+				let b = w[k];
+				if (nocase) {
+					a = lower(a);
+					b = lower(b);
+				};
+				if (a != b) {
+					same = false;
+					break;
+				};
+			};
+			if (same) {
+				return true;
+			};
+		};
+		i = j;
+	};
+	return false;
+};
+
+// Does pat occur in line at position i?
+fn at(line: []u8, i: size, pat: str) bool = {
+	const p = bytes_of(pat);
+	if (len(p) == 0 || i + len(p) > len(line)) {
+		return false;
+	};
+	for (let k = 0z; k < len(p); k += 1) {
+		if (line[i + k] != p[k]) {
+			return false;
+		};
+	};
+	return true;
+};
+
+// Is any of the space-separated patterns present at i?
+fn at_any(line: []u8, i: size, pats: str) size = {
+	const l = bytes_of(pats);
+	let p = 0z;
+	for (p < len(l)) {
+		for (p < len(l) && l[p] == 32) {
+			p += 1;
+		};
+		let q = p;
+		for (q < len(l) && l[q] != 32) {
+			q += 1;
+		};
+		if (q > p) {
+			const piece = l[p..q];
+			let ok = i + len(piece) <= len(line);
+			for (let k = 0z; ok && k < len(piece); k += 1) {
+				if (line[i + k] != piece[k]) {
+					ok = false;
+				};
+			};
+			if (ok) {
+				return len(piece);
+			};
+		};
+		p = q;
+	};
+	return 0;
+};
+
+// Position of pat in line starting from `from`, or len(line) + 1 if absent.
+fn find(line: []u8, from: size, pat: str) size = {
+	for (let i = from; i < len(line); i += 1) {
+		if (at(line, i, pat)) {
+			return i;
+		};
+	};
+	return len(line) + 1;
+};
+
+fn emit(out: *[]span, s: size, e: size, k: kind) void = {
+	if (e <= s || k == kind::PLAIN) {
+		return;
+	};
+	let acc = *out;
+	if (len(acc) > 0) {
+		const last = &acc[len(acc) - 1];
+		if (last.kind == k && last.end == s) {
+			last.end = e;
+			return;
+		};
+	};
+	append(acc, span { start = s, end = e, kind = k })!;
+	*out = acc;
+};
+
+fn next_nonspace(line: []u8, i: size) size = {
+	let j = i;
+	for (j < len(line) && is_space(line[j])) {
+		j += 1;
+	};
+	return j;
+};
+
+// Scans the body of a string starting at i (after the opening delimiter). delim is the closing
+// delimiter; esc says whether backslash escapes work.
+fn scan_string(
+	line: []u8,
+	from: size,
+	i0: size,
+	delim: str,
+	esc: bool,
+	out: *[]span,
+) (size, bool) = {
+	let i = i0;
+	let seg = from;
+	for (i < len(line)) {
+		if (esc && line[i] == 92) { // '\'
+			emit(out, seg, i, kind::STRING);
+			let e = i + 2;
+			if (e > len(line)) {
+				e = len(line);
+			};
+			emit(out, i, e, kind::ESCAPE);
+			i = e;
+			seg = i;
+			continue;
+		};
+		if (at(line, i, delim)) {
+			const end = i + len(bytes_of(delim));
+			emit(out, seg, end, kind::STRING);
+			return (end, true);
+		};
+		i += 1;
+	};
+	emit(out, seg, len(line), kind::STRING);
+	return (len(line), false);
+};
