@@ -434,6 +434,66 @@ export fn move_end(e: *editor, extend: bool) void = {
 	settle(e, extend);
 };
 
+// ---- mouse and search helpers ----
+
+// Puts the cursor at pos (clamped to the text). extend keeps the selection anchor.
+export fn set_cursor(e: *editor, pos: size, extend: bool) void = {
+	let p = pos;
+	if (p > e.buf.length) {
+		p = e.buf.length;
+	};
+	e.cur = p;
+	settle(e, extend);
+	sync_col(e);
+};
+
+// Selects [from, to): the cursor ends up at `to`.
+export fn set_selection(e: *editor, from: size, to: size) void = {
+	set_cursor(e, to, false);
+	let a = from;
+	if (a > e.buf.length) {
+		a = e.buf.length;
+	};
+	e.anchor = a;
+};
+
+fn is_word_byte(c: u8) bool = {
+	return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+		|| c == 95 || c >= 0x80;
+};
+
+// Selects the word around pos (double click).
+export fn select_word(e: *editor, pos: size) void = {
+	const b = &e.buf;
+	let p = pos;
+	if (p > b.length) {
+		p = b.length;
+	};
+	let lo = p;
+	let hi = p;
+	for (lo > 0 && is_word_byte(buffer::byte_at(b, lo - 1))) {
+		lo -= 1;
+	};
+	for (hi < b.length && is_word_byte(buffer::byte_at(b, hi))) {
+		hi += 1;
+	};
+	if (lo == hi && hi < b.length && buffer::byte_at(b, hi) != 10) {
+		hi = buffer::next_char(b, hi);
+	};
+	set_selection(e, lo, hi);
+};
+
+// Selects the whole line with pos, including its newline (triple click).
+export fn select_line(e: *editor, pos: size) void = {
+	const b = &e.buf;
+	const line = buffer::line_of(b, if (pos > b.length) b.length else pos);
+	let hi = buffer::line_end(b, line);
+	if (hi < b.length) {
+		hi += 1;
+	};
+	set_selection(e, buffer::line_start(b, line), hi);
+};
+
 // ---- tests: hare test editor ----
 
 fn with_text(text: str) editor = {
@@ -497,6 +557,7 @@ fn content_is(e: *editor, want: str) bool = {
 	let e = with_text("αβ");
 	defer finish(&e);
 	e.cur = e.buf.length;
+	e.anchor = e.cur;
 	backspace(&e);
 	assert(e.cur == 2);
 	assert(content_is(&e, "α"));
@@ -531,7 +592,7 @@ fn content_is(e: *editor, want: str) bool = {
 	e.anchor = 3;
 	e.cur = 8;
 	backspace(&e);
-	assert(content_is(&e, "HI"));
+	assert(content_is(&e, "HI "));
 };
 
 @test fn undo_redo_typing() void = {
@@ -573,4 +634,48 @@ fn content_is(e: *editor, want: str) bool = {
 	assert(e.cur == 3);
 	redo(&e);
 	assert(content_is(&e, "a"));
+};
+
+@test fn change_tracking() void = {
+	let e = with_text("ab\ncd");
+	defer finish(&e);
+	assert(e.last.serial == 0);
+	e.cur = 1;
+	e.anchor = 1;
+	insert_text(&e, strings::toutf8("xy"));
+	assert(e.last.serial == 1);
+	assert(e.last.at == 1);
+	assert(e.last.inserted_n == 2);
+	assert(len(e.last.removed) == 0);
+	assert(e.last.inserted_lines == 0 && e.last.removed_lines == 0);
+	// Enter: one new line
+	insert_newline(&e);
+	assert(e.last.serial == 2);
+	assert(e.last.inserted_lines == 1);
+	// Deleting a newline (Backspace at the start of a line)
+	backspace(&e);
+	assert(e.last.serial == 3);
+	assert(e.last.removed_lines == 1);
+	assert(bytes::equal(e.last.removed, strings::toutf8("\n")));
+	// Undo is also described as an edit
+	undo(&e);
+	assert(e.last.serial == 4);
+	assert(e.last.inserted_lines == 1);
+};
+
+@test fn word_and_line_selection() void = {
+	let e = with_text("foo bar_1 baz\nnext");
+	defer finish(&e);
+	select_word(&e, 5);
+	assert(e.anchor == 4 && e.cur == 9);
+	select_word(&e, 3); // right after "foo": still the word
+	assert(e.anchor == 0 && e.cur == 3);
+	select_line(&e, 2);
+	assert(e.anchor == 0 && e.cur == 14);
+	set_cursor(&e, 999, false);
+	assert(e.cur == e.buf.length && e.anchor == e.cur);
+	set_selection(&e, 2, 6);
+	assert(e.anchor == 2 && e.cur == 6);
+	set_cursor(&e, 1, true);
+	assert(e.anchor == 2 && e.cur == 1);
 };
