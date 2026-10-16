@@ -431,3 +431,375 @@ export fn type_char(e: *editor, text: []u8, unit: str, quotes: str) void = {
 };
 
 // Backspace that also removes the closing half of an empty pair: "(|)" -> "|".
+export fn backspace_smart(e: *editor) void = {
+	if (!has_selection(e) && e.cur > 0 && e.cur < e.buf.length) {
+		const p = buffer::byte_at(&e.buf, e.cur - 1);
+		const n = buffer::byte_at(&e.buf, e.cur);
+		if ((p == 40 && n == 41) || (p == 91 && n == 93) || (p == 123 && n == 125)
+				|| (p == n && is_quote(p))) {
+			const none: []u8 = [];
+			replace(e, e.cur - 1, 2, none);
+			return;
+		};
+	};
+	backspace(e);
+};
+
+// Position of the bracket matching the one at pos (len(text) if there is none).
+fn match_at(e: *editor, pos: size) (size | void) = {
+	const b = buffer::byte_at(&e.buf, pos);
+	let open = 0u8;
+	let close = 0u8;
+	let forward = true;
+	switch (b) {
+	case 40 =>
+		open = 40;
+		close = 41;
+	case 91 =>
+		open = 91;
+		close = 93;
+	case 123 =>
+		open = 123;
+		close = 125;
+	case 41 =>
+		open = 40;
+		close = 41;
+		forward = false;
+	case 93 =>
+		open = 91;
+		close = 93;
+		forward = false;
+	case 125 =>
+		open = 123;
+		close = 125;
+		forward = false;
+	case =>
+		return;
+	};
+	let depth = 0z;
+	if (forward) {
+		let hi = pos + BRACKET_WINDOW;
+		if (hi > e.buf.length) {
+			hi = e.buf.length;
+		};
+		const t = text_of(e, pos, hi);
+		defer free(t);
+		for (let i = 0z; i < len(t); i += 1) {
+			if (t[i] == open) {
+				depth += 1;
+			} else if (t[i] == close) {
+				depth -= 1;
+				if (depth == 0) {
+					return pos + i;
+				};
+			};
+		};
+		return;
+	};
+	let lo = 0z;
+	if (pos + 1 > BRACKET_WINDOW) {
+		lo = pos + 1 - BRACKET_WINDOW;
+	};
+	const t = text_of(e, lo, pos + 1);
+	defer free(t);
+	for (let i = len(t); i > 0; i -= 1) {
+		const ch = t[i - 1];
+		if (ch == close) {
+			depth += 1;
+		} else if (ch == open) {
+			depth -= 1;
+			if (depth == 0) {
+				return lo + i - 1;
+			};
+		};
+	};
+	return;
+};
+
+// The bracket pair next to the cursor (the bracket before the cursor wins), as (position of the
+// first, position of the second) in byte order. void if there is none.
+export fn bracket_pair(e: *editor) ((size, size) | void) = {
+	if (e.cur > 0) {
+		const p = e.cur - 1;
+		match (match_at(e, p)) {
+		case let m: size =>
+			if (m < p) {
+				return (m, p);
+			};
+			return (p, m);
+		case void => void;
+		};
+	};
+	if (e.cur < e.buf.length) {
+		match (match_at(e, e.cur)) {
+		case let m: size =>
+			if (m < e.cur) {
+				return (m, e.cur);
+			};
+			return (e.cur, m);
+		case void => void;
+		};
+	};
+	return;
+};
+
+// Puts the cursor at the start of the line (counted from 1; clamped to the text).
+export fn goto_line(e: *editor, line: size) void = {
+	let l = line;
+	if (l > 0) {
+		l -= 1;
+	};
+	const n = buffer::line_count(&e.buf);
+	if (l >= n) {
+		l = n - 1;
+	};
+	set_cursor(e, buffer::line_start(&e.buf, l), false);
+};
+
+export fn replace_text(e: *editor, at: size, n: size, text: []u8) void = {
+	replace(e, at, n, text);
+};
+
+// ---- tests ----
+
+@test fn indent_and_dedent_block() void = {
+	let e = with_text("a\n\nb\nc");
+	defer finish(&e);
+	select_all(&e);
+	indent_lines(&e, "    ");
+	assert(content_is(&e, "    a\n\n    b\n    c"));
+	assert(e.anchor == 0 && e.cur == e.buf.length);
+	dedent_lines(&e, "    ");
+	assert(content_is(&e, "a\n\nb\nc"));
+	undo(&e);
+	assert(content_is(&e, "    a\n\n    b\n    c"));
+	undo(&e);
+	assert(content_is(&e, "a\n\nb\nc"));
+};
+
+@test fn dedent_cursor_line() void = {
+	let e = with_text("  x\n\ty");
+	defer finish(&e);
+	e.cur = 3;
+	e.anchor = 3;
+	dedent_lines(&e, "    ");
+	assert(content_is(&e, "x\n\ty"));
+	assert(e.cur == 1);
+	e.cur = 3;
+	e.anchor = 3;
+	dedent_lines(&e, "    ");
+	assert(content_is(&e, "x\ny"));
+};
+
+@test fn comment_toggle() void = {
+	let e = with_text("fn a() {\n    x;\n\n    y;\n}");
+	defer finish(&e);
+	select_all(&e);
+	assert(toggle_comment(&e, "//", ""));
+	assert(content_is(&e, "// fn a() {\n//     x;\n\n//     y;\n// }"));
+	assert(toggle_comment(&e, "//", ""));
+	assert(content_is(&e, "fn a() {\n    x;\n\n    y;\n}"));
+	undo(&e);
+	undo(&e);
+	assert(content_is(&e, "fn a() {\n    x;\n\n    y;\n}"));
+	assert(!toggle_comment(&e, "", ""));
+};
+
+@test fn comment_keeps_indent() void = {
+	let e = with_text("  a\n    b");
+	defer finish(&e);
+	select_all(&e);
+	toggle_comment(&e, "#", "");
+	assert(content_is(&e, "  # a\n  #   b"));
+	toggle_comment(&e, "#", "");
+	assert(content_is(&e, "  a\n    b"));
+};
+
+@test fn block_comment_markers() void = {
+	let e = with_text("<p>hi</p>");
+	defer finish(&e);
+	toggle_comment(&e, "<!--", "-->");
+	assert(content_is(&e, "<!-- <p>hi</p> -->"));
+	toggle_comment(&e, "<!--", "-->");
+	assert(content_is(&e, "<p>hi</p>"));
+};
+
+@test fn duplicate_line_and_selection() void = {
+	let e = with_text("ab\ncd");
+	defer finish(&e);
+	e.cur = 1;
+	e.anchor = 1;
+	duplicate(&e);
+	assert(content_is(&e, "ab\nab\ncd"));
+	assert(e.cur == 4);
+	set_selection(&e, 0, 2);
+	duplicate(&e);
+	assert(content_is(&e, "abab\nab\ncd"));
+	assert(e.anchor == 2 && e.cur == 4);
+};
+
+@test fn move_lines_up_down() void = {
+	let e = with_text("a\nb\nc");
+	defer finish(&e);
+	e.cur = 2;
+	e.anchor = 2;
+	move_lines(&e, true);
+	assert(content_is(&e, "b\na\nc"));
+	assert(e.cur == 0);
+	move_lines(&e, true);
+	assert(content_is(&e, "b\na\nc"));
+	move_lines(&e, false);
+	move_lines(&e, false);
+	assert(content_is(&e, "a\nc\nb"));
+	assert(e.cur == 4);
+	move_lines(&e, false);
+	assert(content_is(&e, "a\nc\nb"));
+};
+
+@test fn newline_keeps_indent() void = {
+	let e = with_text("  foo");
+	defer finish(&e);
+	e.cur = e.buf.length;
+	e.anchor = e.cur;
+	newline_indent(&e, "    ", false);
+	assert(content_is(&e, "  foo\n  "));
+	assert(e.cur == 8);
+};
+
+@test fn newline_after_opener() void = {
+	let e = with_text("  if x {");
+	defer finish(&e);
+	e.cur = e.buf.length;
+	e.anchor = e.cur;
+	newline_indent(&e, "    ", false);
+	assert(content_is(&e, "  if x {\n      "));
+	let f = with_text("{}");
+	defer finish(&f);
+	f.cur = 1;
+	f.anchor = 1;
+	newline_indent(&f, "    ", false);
+	assert(content_is(&f, "{\n    \n}"));
+	assert(f.cur == 6);
+	let g = with_text("if x:");
+	defer finish(&g);
+	g.cur = g.buf.length;
+	g.anchor = g.cur;
+	newline_indent(&g, "    ", true);
+	assert(content_is(&g, "if x:\n    "));
+};
+
+@test fn auto_close_and_type_over() void = {
+	let e = new(buffer::new());
+	defer finish(&e);
+	type_char(&e, strings::toutf8("("), "    ", "\"'");
+	assert(content_is(&e, "()"));
+	assert(e.cur == 1);
+	type_char(&e, strings::toutf8("a"), "    ", "\"'");
+	type_char(&e, strings::toutf8(")"), "    ", "\"'");
+	assert(content_is(&e, "(a)"));
+	assert(e.cur == 3);
+	type_char(&e, strings::toutf8("\""), "    ", "\"'");
+	assert(content_is(&e, "(a)\"\""));
+	type_char(&e, strings::toutf8("\""), "    ", "\"'");
+	assert(content_is(&e, "(a)\"\""));
+	assert(e.cur == 5);
+};
+
+@test fn quote_after_word_is_plain() void = {
+	let e = with_text("it");
+	defer finish(&e);
+	e.cur = 2;
+	e.anchor = 2;
+	type_char(&e, strings::toutf8("'"), "    ", "\"'");
+	assert(content_is(&e, "it'"));
+	// A language without that quote does not auto-close it.
+	let f = new(buffer::new());
+	defer finish(&f);
+	type_char(&f, strings::toutf8("'"), "    ", "\"");
+	assert(content_is(&f, "'"));
+};
+
+@test fn wrap_selection_in_pair() void = {
+	let e = with_text("abc");
+	defer finish(&e);
+	set_selection(&e, 0, 3);
+	type_char(&e, strings::toutf8("["), "    ", "\"'");
+	assert(content_is(&e, "[abc]"));
+	assert(e.anchor == 1 && e.cur == 4);
+};
+
+@test fn closer_takes_back_indent() void = {
+	let e = with_text("{\n    ");
+	defer finish(&e);
+	e.cur = e.buf.length;
+	e.anchor = e.cur;
+	type_char(&e, strings::toutf8("}"), "    ", "\"'");
+	assert(content_is(&e, "{\n}"));
+};
+
+@test fn backspace_removes_empty_pair() void = {
+	let e = with_text("()");
+	defer finish(&e);
+	e.cur = 1;
+	e.anchor = 1;
+	backspace_smart(&e);
+	assert(content_is(&e, ""));
+	let f = with_text("(x)");
+	defer finish(&f);
+	f.cur = 1;
+	f.anchor = 1;
+	backspace_smart(&f);
+	assert(content_is(&f, "x)"));
+};
+
+@test fn matching_bracket() void = {
+	let e = with_text("f(a[1], (b))");
+	defer finish(&e);
+	e.cur = 2;
+	e.anchor = 2;
+	match (bracket_pair(&e)) {
+	case let p: (size, size) =>
+		assert(p.0 == 1 && p.1 == 11);
+	case void =>
+		abort("no pair");
+	};
+	e.cur = 12;
+	e.anchor = 12;
+	match (bracket_pair(&e)) {
+	case let p: (size, size) =>
+		assert(p.0 == 1 && p.1 == 11);
+	case void =>
+		abort("no pair");
+	};
+	e.cur = 4;
+	e.anchor = 4;
+	match (bracket_pair(&e)) {
+	case let p: (size, size) =>
+		assert(p.0 == 3 && p.1 == 5);
+	case void =>
+		abort("no pair");
+	};
+	e.cur = 0;
+	e.anchor = 0;
+	assert(bracket_pair(&e) is void);
+};
+
+@test fn goto_line_clamps() void = {
+	let e = with_text("a\nbb\nccc");
+	defer finish(&e);
+	goto_line(&e, 2);
+	assert(e.cur == 2);
+	goto_line(&e, 99);
+	assert(e.cur == 5);
+	goto_line(&e, 0);
+	assert(e.cur == 0);
+};
+
+@test fn replace_text_is_one_undo_step() void = {
+	let e = with_text("foo foo");
+	defer finish(&e);
+	replace_text(&e, 0, 7, strings::toutf8("bar bar"));
+	assert(content_is(&e, "bar bar"));
+	undo(&e);
+	assert(content_is(&e, "foo foo"));
+};
