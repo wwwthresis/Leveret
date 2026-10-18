@@ -1,8 +1,12 @@
 // Editor rendering and all animations.
 
+use anim;
 use buffer;
 use bytes;
 use editor;
+use search;
+use syntax;
+use theme;
 use types::c;
 
 def MARGIN_X: f32 = 40.0;
@@ -11,34 +15,179 @@ def CARET_W: f32 = 2.0;
 // When displayed, a tab is replaced with this many spaces.
 def TAB_WIDTH: size = 4;
 
-const fg: color = color { r = 220, g = 224, b = 240, a = 255 };
+// Animation speeds (1/s) and durations (s).
+def SCROLL_RATE: f32 = 16.0;
+def SCROLL_X_RATE: f32 = 20.0;
+def SLIDE_RATE: f32 = 26.0;
+def VSHIFT_RATE: f32 = 18.0;
+def POP_SECONDS: f32 = 0.16;
+def MASCOT_RATE: f32 = 5.0;
+
+// Position of the cursor corners within its cell: top-left, top-right, bottom-right, bottom-left.
+const CORNER_U: [4]f32 = [0.0, 1.0, 1.0, 0.0];
+const CORNER_V: [4]f32 = [0.0, 0.0, 1.0, 1.0];
+
+type point = struct {
+	x: f32,
+	y: f32,
+};
+
+// Texture cache for one line of text.
+type pspan = struct {
+	x0: f32,
+	x1: f32,
+	kind: u8,
+};
 
 type row_cache = struct {
-	// Text the row texture was built from.
+	// Line number in the buffer for which the texture was built.
+	line: size,
+	// Displayed text (with tabs replaced), the texture was built from it.
 	text: []u8,
 	tex: nullable *opaque,
 	w: f32,
 	h: f32,
 	valid: bool,
+	// Colored pieces covering the whole row, and the lexer state the row was built with.
+	spans: []pspan,
+	sstate: u8,
+};
+
+// Everything needed to draw one frame, except the animation state.
+type canvas = struct {
+	ren: *opaque,
+	font: *opaque,
+	// Editor area in pixels: top-left corner and size.
+	ox: f32,
+	oy: f32,
+	w: f32,
+	h: f32,
+	// Line height in pixels.
+	lh: f32,
+	// UI scale (the window's Wayland scale).
+	scale: f32,
+};
+
+// What the view reports to the main loop after a frame.
+type pace = struct {
+	// Something is still moving: the next frame is needed immediately.
+	animating: bool,
+	// If nothing is moving: after how many ms a redraw is needed (blinking).
+	wake_ms: u32,
 };
 
 type view = struct {
+	// Ring of line caches: line n lives in rows[n % len(rows)].
 	rows: []row_cache,
 	// Working buffers, so memory is not allocated on every frame.
 	raw: []u8,
 	scratch: []u8,
-	// First visible line.
-	top: size,
-	// Horizontal scroll in pixels.
+	verts: []vertex,
+
+	// Syntax highlighting: language, lexer state at the start of each line
+	// (first states_n lines are known) and a scratch span list.
+	lang: *const syntax::lang,
+	states: []u8,
+	states_n: size,
+	tmp: []syntax::span,
+
+	// Text being searched for (matches are highlighted) and a copy of the current line.
+	find_query: []u8,
+	fline: []u8,
+
+	// Scroll in pixels (world coordinates) and its target.
 	scroll_x: f32,
+	scroll_y: f32,
+	target_x: f32,
+	target_y: f32,
+	// Scroll offset over the last frame: the blur is computed from it.
+	blur_dy: f32,
+
+	// Cursor: four corners, their velocities and opacities, the current target.
+	caret: []point,
+	caret_rate: []f32,
+	caret_alpha: []f32,
+	goal: point,
+	have_goal: bool,
+	last_cur: size,
+
+	// Animation of the last edit (see register_change).
+	seen_serial: u64,
+	fx_on: bool,
+	fx_line: size,
+	// Range of new characters in the line (pixels from the start of the line).
+	fx_x0: f32,
+	fx_x1: f32,
+	// Progress of the new characters appearing, 0..1.
+	fx_pop: f32,
+	// Horizontal offset of the text to the right of the new characters (tends to 0).
+	fx_slide: f32,
+	// Vertical offset of the lines starting from fx_vline (tends to 0).
+	fx_vline: size,
+	fx_vshift: f32,
+
+	last_ns: u64,
+
+	// Line number digits '0'..'9' as white textures (colored at draw time) and their size.
+	digits: [10]nullable *opaque,
+	digit_w: f32,
+	digit_h: f32,
+
+	mascot: nullable *opaque,
+	// Mascot height relative to its width.
+	mascot_aspect: f32,
+	// 0 means the mascot is in the corner, 1 means centered in the empty window.
+	mascot_k: f32,
 };
 
-fn view_new() view = view {
-	rows = [],
-	raw = [],
-	scratch = [],
-	top = 0,
-	scroll_x = 0.0,
+fn view_new() view = {
+	let caret: []point = [];
+	let rate: []f32 = [];
+	let alpha: []f32 = [];
+	for (let i = 0z; i < 4; i += 1) {
+		append(caret, point { x = 0.0, y = 0.0 })!;
+		append(rate, anim::TRAIL_FAST)!;
+		append(alpha, 1.0f32)!;
+	};
+	return view {
+		rows = [],
+		raw = [],
+		scratch = [],
+		verts = [],
+		lang = syntax::plain(),
+		states = [],
+		states_n = 0,
+		tmp = [],
+		find_query = [],
+		fline = [],
+		scroll_x = 0.0,
+		scroll_y = 0.0,
+		target_x = 0.0,
+		target_y = 0.0,
+		blur_dy = 0.0,
+		caret = caret,
+		caret_rate = rate,
+		caret_alpha = alpha,
+		goal = point { x = 0.0, y = 0.0 },
+		have_goal = false,
+		last_cur = 0,
+		seen_serial = 0,
+		fx_on = false,
+		fx_line = 0,
+		fx_x0 = 0.0,
+		fx_x1 = 0.0,
+		fx_pop = 1.0,
+		fx_slide = 0.0,
+		fx_vline = 0,
+		fx_vshift = 0.0,
+		last_ns = 0,
+		digits = [null...],
+		digit_w = 0.0,
+		digit_h = 0.0,
+		mascot = null,
+		mascot_aspect = 1.0,
+		mascot_k = 0.0,
+	};
 };
 
 // Frees textures and memory; call while the renderer is alive.
