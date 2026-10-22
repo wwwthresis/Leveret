@@ -190,24 +190,19 @@ fn view_new() view = {
 	};
 };
 
-// Frees textures and memory; call while the renderer is alive.
-fn view_finish(v: *view) void = {
-	for (let i = 0z; i < len(v.rows); i += 1) {
-		drop_texture(&v.rows[i]);
-		free(v.rows[i].text);
+// Hands the mascot texture to the view (may be null).
+fn view_set_mascot(v: *view, tex: nullable *opaque) void = {
+	v.mascot = tex;
+	match (tex) {
+	case let t: *opaque =>
+		let w = 0.0f32;
+		let h = 0.0f32;
+		sdl_get_texture_size(t, &w, &h);
+		if (w > 0.0) {
+			v.mascot_aspect = h / w;
+		};
+	case null => void;
 	};
-	free(v.rows);
-	free(v.raw);
-	free(v.scratch);
-};
-
-// How many lines fit in a window of height win_h.
-fn visible_rows(win_h: f32, lh: f32) size = {
-	const avail = win_h - 2.0 * MARGIN_Y;
-	if (avail < lh) {
-		return 1;
-	};
-	return (avail / lh): size;
 };
 
 fn drop_texture(row: *row_cache) void = {
@@ -221,21 +216,81 @@ fn drop_texture(row: *row_cache) void = {
 	row.h = 0.0;
 };
 
-// Resizes the row cache to the number of visible lines.
-fn fit_rows(v: *view, n: size) void = {
-	for (len(v.rows) > n) {
-		const last = len(v.rows) - 1;
-		drop_texture(&v.rows[last]);
-		free(v.rows[last].text);
-		delete(v.rows[last]);
+// Drops all line textures (the color or font size changed).
+fn drop_digits(v: *view) void = {
+	for (let i = 0z; i < len(v.digits); i += 1) {
+		match (v.digits[i]) {
+		case let t: *opaque =>
+			sdl_destroy_texture(t);
+		case null => void;
+		};
+		v.digits[i] = null;
 	};
-	for (len(v.rows) < n) {
+};
+
+fn view_invalidate(v: *view) void = {
+	drop_digits(v);
+	for (let i = 0z; i < len(v.rows); i += 1) {
+		drop_texture(&v.rows[i]);
+		v.rows[i].valid = false;
+	};
+};
+
+// Frees textures and memory.
+fn view_finish(v: *view) void = {
+	drop_digits(v);
+	for (let i = 0z; i < len(v.rows); i += 1) {
+		drop_texture(&v.rows[i]);
+		free(v.rows[i].text);
+		free(v.rows[i].spans);
+	};
+	match (v.mascot) {
+	case let t: *opaque =>
+		sdl_destroy_texture(t);
+	case null => void;
+	};
+	free(v.rows);
+	free(v.raw);
+	free(v.scratch);
+	free(v.verts);
+	free(v.states);
+	free(v.tmp);
+	free(v.find_query);
+	free(v.fline);
+	free(v.caret);
+	free(v.caret_rate);
+	free(v.caret_alpha);
+};
+
+fn visible_rows(cv: *canvas) size = {
+	const avail = cv.h - 2.0f32 * MARGIN_Y * cv.scale;
+	if (avail < cv.lh) {
+		return 1;
+	};
+	return (avail / cv.lh): size;
+};
+
+// Adjusts the size of the cache ring.
+fn fit_rows(v: *view, n: size) void = {
+	if (len(v.rows) == n) {
+		return;
+	};
+	for (let i = 0z; i < len(v.rows); i += 1) {
+		drop_texture(&v.rows[i]);
+		free(v.rows[i].text);
+		free(v.rows[i].spans);
+	};
+	delete(v.rows[..]);
+	for (let i = 0z; i < n; i += 1) {
 		append(v.rows, row_cache {
+			line = 0,
 			text = [],
 			tex = null,
 			w = 0.0,
 			h = 0.0,
 			valid = false,
+			spans = [],
+			sstate = 0,
 		})!;
 	};
 };
