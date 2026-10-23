@@ -328,21 +328,41 @@ fn text_width(font: *opaque, s: []u8) f32 = {
 	return w: f32;
 };
 
-// Rebuilds the row texture if the text changed.
-fn refresh_row(v: *view, ren: *opaque, font: *opaque, r: size, src: []u8) void = {
-	let row = &v.rows[r];
-	if (row.valid && bytes::equal(row.text, src)) {
+fn prefix_width(v: *view, font: *opaque, b: *buffer::buffer, from: size, to: size) f32 = {
+	delete(v.raw[..]);
+	buffer::slice_into(b, from, to, &v.raw);
+	fill_scratch(v, v.raw);
+	return text_width(font, v.scratch);
+};
+
+// Rebuilds the row texture (white text) and its colored pieces when the line number, text or lexer
+// state changed.
+fn refresh_row(
+	v: *view,
+	ren: *opaque,
+	font: *opaque,
+	slot: size,
+	line: size,
+	src: []u8,
+	st: u8,
+) void = {
+	let row = &v.rows[slot];
+	if (row.valid && row.line == line && row.sstate == st && bytes::equal(row.text, src)) {
 		return;
 	};
 	drop_texture(row);
 	delete(row.text[..]);
+	delete(row.spans[..]);
 	append(row.text, src...)!;
+	row.line = line;
+	row.sstate = st;
 	row.valid = true;
 	if (len(src) == 0) {
 		return;
 	};
 
-	match (ttf_render_text_blended(font, &src[0]: *const c::char, len(src), fg)) {
+	const white = color { r = 255, g = 255, b = 255, a = 255 };
+	match (ttf_render_text_blended(font, &src[0]: *const c::char, len(src), white)) {
 	case let s: *opaque =>
 		row.tex = sdl_create_texture_from_surface(ren, s);
 		sdl_destroy_surface(s);
@@ -353,61 +373,222 @@ fn refresh_row(v: *view, ren: *opaque, font: *opaque, r: size, src: []u8) void =
 		sdl_get_texture_size(t, &row.w, &row.h);
 	case null => void;
 	};
+
+	// Colored pieces: highlight, then measure the pixel position of each boundary.
+	syntax::highlight_line(v.lang, st, src, &v.tmp);
+	let pos = 0z;
+	let px = 0.0f32;
+	for (let i = 0z; i < len(v.tmp); i += 1) {
+		const sp = v.tmp[i];
+		if (sp.start > pos) {
+			const x = text_width(font, src[..sp.start]);
+			append(row.spans, pspan { x0 = px, x1 = x, kind = 0 })!;
+			px = x;
+			pos = sp.start;
+		};
+		const x = text_width(font, src[..sp.end]);
+		append(row.spans, pspan { x0 = px, x1 = x, kind = (sp.kind: u8) })!;
+		px = x;
+		pos = sp.end;
+	};
+	if (pos < len(src)) {
+		append(row.spans, pspan { x0 = px, x1 = row.w, kind = 0 })!;
+	} else if (len(row.spans) > 0) {
+		row.spans[len(row.spans) - 1].x1 = row.w;
+	};
 };
 
-// Width of buffer text [from, to), with the same replacements as when drawing.
-fn prefix_width(v: *view, font: *opaque, b: *buffer::buffer, from: size, to: size) f32 = {
-	delete(v.raw[..]);
-	buffer::slice_into(b, from, to, &v.raw);
-	fill_scratch(v, v.raw);
-	return text_width(font, v.scratch);
+fn kind_color(th: *theme::theme, kind: u8) theme::rgb = th.syn[kind: size];
+
+// Draws a piece of the texture [sx, sx+sw) at point (dx, dy) with opacity alpha.
+fn blit(ren: *opaque, tex: *opaque, sx: f32, sw: f32, dx: f32, dy: f32, h: f32, alpha: u8) void = {
+	if (sw <= 0.0) {
+		return;
+	};
+	const src = frect { x = sx, y = 0.0, w = sw, h = h };
+	const dst = frect { x = dx, y = dy, w = sw, h = h };
+	sdl_set_texture_alpha_mod(tex, alpha);
+	sdl_render_texture(ren, tex, &src, &dst);
 };
 
-// Draws a frame and scrolls so the caret stays in the window.
-fn view_draw(
+// Draws the part [sx, sx + sw) of a row at (dx, dy), each colored piece in its syntax color.
+fn blit_row(
+	ren: *opaque,
+	th: *theme::theme,
+	row: *row_cache,
+	tex: *opaque,
+	sx: f32,
+	sw: f32,
+	dx: f32,
+	dy: f32,
+	alpha: u8,
+) void = {
+	if (len(row.spans) == 0) {
+		sdl_set_texture_color_mod(tex, th.fg.r, th.fg.g, th.fg.b);
+		blit(ren, tex, sx, sw, dx, dy, row.h, alpha);
+		return;
+	};
+	const end = sx + sw;
+	for (let i = 0z; i < len(row.spans); i += 1) {
+		const p = row.spans[i];
+		let a = p.x0;
+		if (a < sx) {
+			a = sx;
+		};
+		let z = p.x1;
+		if (z > end) {
+			z = end;
+		};
+		if (z <= a) {
+			continue;
+		};
+		const c = kind_color(th, p.kind);
+		sdl_set_texture_color_mod(tex, c.r, c.g, c.b);
+		blit(ren, tex, a, z - a, dx + (a - sx), dy, row.h, alpha);
+	};
+};
+
+// Syntax kind at pixel x of a row.
+fn kind_at_x(row: *row_cache, x: f32) u8 = {
+	for (let i = 0z; i < len(row.spans); i += 1) {
+		if (x >= row.spans[i].x0 && x < row.spans[i].x1) {
+			return row.spans[i].kind;
+		};
+	};
+	return 0;
+};
+
+// Draws a line. k > 1 means motion blur (k copies along the path bdy).
+fn draw_row(
 	v: *view,
 	ren: *opaque,
-	font: *opaque,
-	ed: *editor::editor,
-	win_w: f32,
-	win_h: f32,
-	lh: f32,
-	caret_on: bool,
+	th: *theme::theme,
+	row: *row_cache,
+	line: size,
+	x: f32,
+	y: f32,
+	k: int,
+	bdy: f32,
 ) void = {
+	const t = match (row.tex) {
+	case let t: *opaque =>
+		yield t;
+	case null =>
+		return;
+	};
+
+	if (k > 1) {
+		// The total brightness of the copies is roughly equal to the brightness of a single line.
+		let a = (255.0f32 * 1.6f32) / (k: f32);
+		if (a > 255.0f32) {
+			a = 255.0f32;
+		};
+		for (let j = 0; j < k; j += 1) {
+			const off = bdy * (j: f32) / (k: f32);
+			blit_row(ren, th, row, t, 0.0, row.w, x, y + off, a: u8);
+		};
+		return;
+	};
+
+	const animated = v.fx_on && line == v.fx_line
+		&& (v.fx_pop < 1.0f32 || anim::absf(v.fx_slide) > 0.05f32);
+	if (!animated) {
+		blit_row(ren, th, row, t, 0.0, row.w, x, y, 255);
+		return;
+	};
+
+	let x0 = v.fx_x0;
+	if (x0 < 0.0) {
+		x0 = 0.0;
+	};
+	if (x0 > row.w) {
+		x0 = row.w;
+	};
+	let x1 = v.fx_x1;
+	if (x1 < x0) {
+		x1 = x0;
+	};
+	if (x1 > row.w) {
+		x1 = row.w;
+	};
+
+	// Before the edit: stays in place.
+	blit_row(ren, th, row, t, 0.0, x0, x, y, 255);
+
+	// New characters: fade in, grow and rise into place from below.
+	if (x1 > x0) {
+		const e = anim::ease_out(v.fx_pop);
+		const sw = x1 - x0;
+		const sc = 0.7f32 + 0.3f32 * e;
+		const dw = sw * sc;
+		const dh = row.h * sc;
+		const src = frect { x = x0, y = 0.0, w = sw, h = row.h };
+		const dst = frect {
+			x = x + x0 + (sw - dw) / 2.0f32,
+			y = y + (row.h - dh) + (1.0f32 - e) * row.h * 0.2f32,
+			w = dw,
+			h = dh,
+		};
+		const nc = kind_color(th, kind_at_x(row, x0));
+		sdl_set_texture_color_mod(t, nc.r, nc.g, nc.b);
+		sdl_set_texture_alpha_mod(t, (255.0f32 * e): u8);
+		sdl_render_texture(ren, t, &src, &dst);
+	};
+
+	// The rest of the line: slides to its place.
+	blit_row(ren, th, row, t, x1, row.w - x1, x + x1 + v.fx_slide, y, 255);
+};
+
+// ---- edit animation ----
+
+// Remembers what changed and starts the animation.
+fn register_change(v: *view, ed: *editor::editor, font: *opaque, lh: f32) void = {
+	const ch = &ed.last;
 	const b = &ed.buf;
-	const rows = visible_rows(win_h, lh);
-	const cur_line = buffer::line_of(b, ed.cur);
+	v.seen_serial = ch.serial;
+	v.states_n = 0;
+	const line = buffer::line_of(b, ch.at);
 
-	// Vertical scroll.
-	if (cur_line < v.top) {
-		v.top = cur_line;
+	if (ch.removed_lines == 0 && ch.inserted_lines == 0) {
+		// Edit within a single line: the new characters fade in, the rest
+		// of the line shifts by the difference between the removed and inserted widths.
+		const ls = buffer::line_start(b, line);
+		const x0 = prefix_width(v, font, b, ls, ch.at);
+		const x1 = prefix_width(v, font, b, ls, ch.at + ch.inserted_n);
+		fill_scratch(v, ch.removed);
+		const wr = text_width(font, v.scratch);
+		const wi = x1 - x0;
+		if (v.fx_on && v.fx_line == line) {
+			v.fx_slide += wr - wi;
+		} else {
+			v.fx_slide = wr - wi;
+		};
+		v.fx_on = true;
+		v.fx_line = line;
+		v.fx_x0 = x0;
+		v.fx_x1 = x1;
+		if (ch.inserted_n > 0) {
+			v.fx_pop = 0.0;
+		} else {
+			v.fx_pop = 1.0;
+		};
+	} else {
+		// Lines were added or removed: the lines below slide smoothly.
+		const gap = (ch.removed_lines: f32) - (ch.inserted_lines: f32);
+		v.fx_vline = line + 1 + ch.inserted_lines;
+		v.fx_vshift += gap * lh;
+		const limit = 4.0f32 * lh;
+		if (v.fx_vshift > limit) {
+			v.fx_vshift = limit;
+		};
+		if (v.fx_vshift < -limit) {
+			v.fx_vshift = -limit;
+		};
+		v.fx_slide = 0.0;
+		v.fx_pop = 1.0;
 	};
-	if (cur_line >= v.top + rows) {
-		v.top = cur_line - rows + 1;
-	};
+};
 
-	// Horizontal scroll: measure the text left of the caret.
-	const cw = prefix_width(v, font, b, buffer::line_start(b, cur_line), ed.cur);
-	const view_w = win_w - 2.0 * MARGIN_X;
-	if (view_w < 10.0) {
-		v.scroll_x = 0.0;
-	} else if (cw < v.scroll_x) {
-		v.scroll_x = cw;
-	} else if (cw > v.scroll_x + view_w - CARET_W) {
-		v.scroll_x = cw - view_w + CARET_W;
-	};
-
-	// Width of a space, used for the selected line break.
-	let sp: [1]u8 = [32];
-	const space_w = text_width(font, sp[..]);
-	const (sel_lo, sel_hi) = editor::selection(ed);
-
-	fit_rows(v, rows);
-
-	sdl_set_render_draw_color(ren, 24, 26, 38, 255);
-	sdl_render_clear(ren);
-
-	// Keep text and caret off the margins when scrolled sideways.
 	const clip = irect {
 		x = MARGIN_X: int,
 		y = 0,
