@@ -589,6 +589,385 @@ fn register_change(v: *view, ed: *editor::editor, font: *opaque, lh: f32) void =
 	};
 };
 
+// ---- scrolling ----
+
+// Moves the scroll target so the cursor stays visible (with a margin of two lines).
+fn gutter_w(cv: *canvas, count: size) f32 = {
+	let digits = 3z;
+	let n = count / 1000;
+	for (n > 0) {
+		digits += 1;
+		n /= 10;
+	};
+	const zero: [1]u8 = [48];
+	return (digits: f32) * text_width(cv.font, zero[..]) + 28.0f32 * cv.scale;
+};
+
+fn left_pad(cv: *canvas, count: size) f32 = gutter_w(cv, count) + 10.0f32 * cv.scale;
+
+// Creates the digit textures if they are missing (after a font change).
+fn ensure_digits(v: *view, ren: *opaque, font: *opaque) void = {
+	match (v.digits[0]) {
+	case *opaque =>
+		return;
+	case null => void;
+	};
+	const white = color { r = 255, g = 255, b = 255, a = 255 };
+	for (let i = 0z; i < 10; i += 1) {
+		const ch: [1]u8 = [48 + i: u8];
+		match (ttf_render_text_blended(font, &ch[0]: *const c::char, 1, white)) {
+		case let sf: *opaque =>
+			v.digits[i] = sdl_create_texture_from_surface(ren, sf);
+			sdl_destroy_surface(sf);
+		case null => void;
+		};
+		match (v.digits[i]) {
+		case let t: *opaque =>
+			sdl_get_texture_size(t, &v.digit_w, &v.digit_h);
+		case null => void;
+		};
+	};
+};
+
+// Draws the number n right-aligned so that it ends at x_right; y is the top of the row.
+fn draw_number(v: *view, ren: *opaque, n: size, x_right: f32, y: f32, lh: f32, col: theme::rgb, alpha: u8) void = {
+	let digs: [20]u8 = [0...];
+	let k = 0z;
+	let m = n;
+	for (true) {
+		digs[k] = (m % 10): u8;
+		k += 1;
+		m /= 10;
+		if (m == 0) {
+			break;
+		};
+	};
+	const dy = y + (lh - v.digit_h) / 2.0f32;
+	for (let i = 0z; i < k; i += 1) {
+		const d = digs[k - 1 - i];
+		match (v.digits[d: size]) {
+		case let t: *opaque =>
+			const x = x_right - ((k - i): f32) * v.digit_w;
+			const dst = frect { x = x, y = dy, w = v.digit_w, h = v.digit_h };
+			sdl_set_texture_color_mod(t, col.r, col.g, col.b);
+			sdl_set_texture_alpha_mod(t, alpha);
+			sdl_render_texture(ren, t, null, &dst);
+		case null => void;
+		};
+	};
+};
+
+fn follow(v: *view, cv: *canvas, cx: f32, cy: f32, rows: size, left: f32) void = {
+	const lh = cv.lh;
+	let off = 0.0f32;
+	if (rows >= 7) {
+		off = 2.0f32 * lh;
+	};
+	const view_h = (rows: f32) * lh;
+	if (cy < v.target_y + off) {
+		v.target_y = cy - off;
+	} else if (cy + lh + off > v.target_y + view_h) {
+		v.target_y = cy + lh + off - view_h;
+	};
+
+	const view_w = cv.w - left - MARGIN_X * cv.scale;
+	const so = 3.0f32 * lh;
+	if (cx < v.target_x + so) {
+		v.target_x = cx - so;
+	} else if (cx + so > v.target_x + view_w) {
+		v.target_x = cx + so - view_w;
+	};
+};
+
+fn view_wheel(v: *view, dx: f32, dy: f32, lh: f32) void = {
+	v.target_y -= dy * 3.0f32 * lh;
+	v.target_x -= dx * 3.0f32 * lh;
+};
+
+// ---- cursor ----
+
+// New cursor target: the corners are assigned speeds based on the direction of movement.
+fn retarget(v: *view, gx: f32, gy: f32, w: f32, h: f32) void = {
+	if (!v.have_goal) {
+		// First frame: put the corners in place immediately, so there is no trail from the window corner.
+		for (let i = 0z; i < 4; i += 1) {
+			v.caret[i] = point {
+				x = gx + CORNER_U[i] * w,
+				y = gy + CORNER_V[i] * h,
+			};
+		};
+		v.have_goal = true;
+	} else {
+		const dx = gx - v.goal.x;
+		const dy = gy - v.goal.y;
+		for (let i = 0z; i < 4; i += 1) {
+			v.caret_rate[i] = anim::corner_rate(CORNER_U[i], CORNER_V[i], dx, dy);
+		};
+	};
+	v.goal = point { x = gx, y = gy };
+};
+
+// One step of the corners moving toward the target, and recomputing the trail opacity.
+fn step_caret(v: *view, w: f32, h: f32, dt: f32) void = {
+	for (let i = 0z; i < 4; i += 1) {
+		const tx = v.goal.x + CORNER_U[i] * w;
+		const ty = v.goal.y + CORNER_V[i] * h;
+		v.caret[i].x = anim::approach(v.caret[i].x, tx, v.caret_rate[i], dt, 0.05f32);
+		v.caret[i].y = anim::approach(v.caret[i].y, ty, v.caret_rate[i], dt, 0.05f32);
+		const dist = anim::absf(tx - v.caret[i].x) + anim::absf(ty - v.caret[i].y);
+		v.caret_alpha[i] = anim::trail_alpha(dist, 3.0f32 * h);
+	};
+};
+
+// Draws the cursor quadrilateral. grow spreads the corners out from the center (glow), alpha is
+// multiplied by each corner's opacity, so the tail of the trail is paler.
+fn draw_caret(
+	v: *view,
+	ren: *opaque,
+	ox: f32,
+	oy: f32,
+	col: theme::rgb,
+	alpha: f32,
+	grow: f32,
+) void = {
+	let cx = 0.0f32;
+	let cy = 0.0f32;
+	for (let i = 0z; i < 4; i += 1) {
+		cx += v.caret[i].x;
+		cy += v.caret[i].y;
+	};
+	cx /= 4.0f32;
+	cy /= 4.0f32;
+
+	delete(v.verts[..]);
+	for (let i = 0z; i < 4; i += 1) {
+		let px = v.caret[i].x;
+		let py = v.caret[i].y;
+		if (px < cx) {
+			px -= grow;
+		} else {
+			px += grow;
+		};
+		if (py < cy) {
+			py -= grow;
+		} else {
+			py += grow;
+		};
+		append(v.verts, vertex {
+			x = px + ox,
+			y = py + oy,
+			r = (col.r: f32) / 255.0f32,
+			g = (col.g: f32) / 255.0f32,
+			b = (col.b: f32) / 255.0f32,
+			a = alpha * v.caret_alpha[i],
+			tu = 0.0,
+			tv = 0.0,
+		})!;
+	};
+	const idx: [6]int = [0, 1, 2, 0, 2, 3];
+	sdl_render_geometry(ren, null, &v.verts[0], 4, &idx[0], 6);
+};
+
+// ---- mascot ----
+
+// The mascot sits behind the text.
+fn draw_mascot(v: *view, cv: *canvas, th: *theme::theme) void = {
+	match (v.mascot) {
+	case let t: *opaque =>
+		const k = anim::smooth(v.mascot_k);
+		const small = 140.0f32 * cv.scale;
+		const big = 260.0f32 * cv.scale;
+		const msize = small + (big - small) * k;
+		const corner_x = cv.ox + cv.w - small / 2.0f32 - 28.0f32 * cv.scale;
+		const corner_y = cv.oy + cv.h - small / 2.0f32 - 22.0f32 * cv.scale;
+		const x = corner_x + (cv.ox + cv.w / 2.0f32 - corner_x) * k;
+		const y = corner_y + (cv.oy + cv.h / 2.0f32 - corner_y) * k;
+		const alpha = 0.10f32 + (0.42f32 - 0.10f32) * k;
+		sdl_set_texture_color_mod(t, th.accent.r, th.accent.g, th.accent.b);
+		sdl_set_texture_alpha_mod(t, (alpha * 255.0f32): u8);
+		const dst = frect {
+			x = x - msize / 2.0f32,
+			y = y - msize * v.mascot_aspect / 2.0f32,
+			w = msize,
+			h = msize * v.mascot_aspect,
+		};
+		sdl_render_texture(cv.ren, t, null, &dst);
+	case null => void;
+	};
+};
+
+// Color adjusted for opacity for Wayland: the window buffer stores premultiplied alpha.
+fn premul(c: u8, a: u8) u8 = ((c: u32) * (a: u32) / 255): u8;
+
+// ---- frame ----
+
+// Lexer state at the start of `line` (block comments and multi-line strings carry over from the
+// lines above).
+fn line_state(v: *view, b: *buffer::buffer, line: size) u8 = {
+	if (v.lang == syntax::plain()) {
+		return 0;
+	};
+	if (v.states_n == 0) {
+		delete(v.states[..]);
+		append(v.states, syntax::NORMAL)!;
+		v.states_n = 1;
+	};
+	for (v.states_n <= line) {
+		const i = v.states_n - 1;
+		delete(v.raw[..]);
+		buffer::slice_into(b, buffer::line_start(b, i), buffer::line_end(b, i), &v.raw);
+		fill_scratch(v, v.raw);
+		const next = syntax::highlight_line(v.lang, v.states[i], v.scratch, &v.tmp);
+		append(v.states, next)!;
+		v.states_n += 1;
+	};
+	return v.states[line];
+};
+
+fn view_set_find(v: *view, q: []u8) void = {
+	if (bytes::equal(v.find_query, q)) {
+		return;
+	};
+	delete(v.find_query[..]);
+	append(v.find_query, q...)!;
+};
+
+// Byte offset in the text under pixel (px, py), for mouse clicks. cv is the editor canvas of the
+// last frame.
+fn view_hit(v: *view, cv: *canvas, ed: *editor::editor, px: f32, py: f32) size = {
+	const b = &ed.buf;
+	const mx = cv.ox + left_pad(cv, buffer::line_count(b));
+	const my = cv.oy + MARGIN_Y * cv.scale;
+	let fl = (py - my + v.scroll_y) / cv.lh;
+	if (fl < 0.0f32) {
+		fl = 0.0f32;
+	};
+	let line = fl: size;
+	const count = buffer::line_count(b);
+	if (line >= count) {
+		line = count - 1;
+	};
+	const ls = buffer::line_start(b, line);
+	let le = buffer::line_end(b, line);
+	if (le > ls && buffer::byte_at(b, le - 1) == 13) {
+		le -= 1;
+	};
+	const x = px - mx + v.scroll_x;
+	let pos = ls;
+	let prev = 0.0f32;
+	for (pos < le) {
+		const nxt = buffer::next_char(b, pos);
+		const w = prefix_width(v, cv.font, b, ls, nxt);
+		if (x < (prev + w) / 2.0f32) {
+			return pos;
+		};
+		prev = w;
+		pos = nxt;
+	};
+	return le;
+};
+
+fn view_set_lang(v: *view, path: str) void = {
+	v.lang = syntax::detect(path);
+	v.states_n = 0;
+	view_invalidate(v);
+};
+
+// Updates all animations and draws the frame. now_ns is the time in nanoseconds, idle_ms is how
+// many ms have passed since the last input (blinking depends on it).
+fn view_frame(
+	v: *view,
+	cv: *canvas,
+	ed: *editor::editor,
+	th: *theme::theme,
+	now_ns: u64,
+	idle_ms: u64,
+) pace = {
+	const ren = cv.ren;
+	const font = cv.font;
+	const lh = cv.lh;
+	const b = &ed.buf;
+	const count = buffer::line_count(b);
+	const gw = gutter_w(cv, count);
+	const mx = cv.ox + gw + 10.0f32 * cv.scale;
+	const my = cv.oy + MARGIN_Y * cv.scale;
+	const first_frame = v.last_ns == 0;
+
+	// Frame time, clamped: after a pause the animations do not "rewind".
+	let dt = 0.016f32;
+	if (!first_frame && now_ns > v.last_ns) {
+		dt = ((now_ns - v.last_ns): f32) / 1000000000.0f32;
+	};
+	v.last_ns = now_ns;
+	if (dt > 0.05f32) {
+		dt = 0.05f32;
+	};
+	if (dt < 0.001f32) {
+		dt = 0.001f32;
+	};
+
+	const rows = visible_rows(cv);
+	fit_rows(v, rows + 3);
+	const line_count = buffer::line_count(b);
+
+	if (ed.last.serial != v.seen_serial) {
+		register_change(v, ed, font, lh);
+	};
+
+	// Cursor target in world coordinates.
+	const cur_line = buffer::line_of(b, ed.cur);
+	const caret_x = prefix_width(v, font, b, buffer::line_start(b, cur_line), ed.cur);
+	const caret_y = (cur_line: f32) * lh;
+	const caret_w = CARET_W * cv.scale;
+
+	// Scrolling follows the cursor only when it has moved: with the wheel
+	// you can scroll away, and the editor will not pull you back.
+	if (ed.cur != v.last_cur) {
+		v.last_cur = ed.cur;
+		follow(v, cv, caret_x, caret_y, rows, left_pad(cv, line_count));
+	};
+	const max_y = ((line_count - 1): f32) * lh;
+	if (v.target_y > max_y) {
+		v.target_y = max_y;
+	};
+	if (v.target_y < 0.0) {
+		v.target_y = 0.0;
+	};
+	if (v.target_x < 0.0) {
+		v.target_x = 0.0;
+	};
+
+	// Animation steps.
+	const old_y = v.scroll_y;
+	v.scroll_y = anim::approach(v.scroll_y, v.target_y, SCROLL_RATE, dt, 0.05f32);
+	v.blur_dy = v.scroll_y - old_y;
+	v.scroll_x = anim::approach(v.scroll_x, v.target_x, SCROLL_X_RATE, dt, 0.05f32);
+
+	if (v.fx_pop < 1.0f32) {
+		v.fx_pop = anim::clamp01(v.fx_pop + dt / POP_SECONDS);
+	};
+	v.fx_slide = anim::approach(v.fx_slide, 0.0f32, SLIDE_RATE, dt, 0.2f32);
+	v.fx_vshift = anim::approach(v.fx_vshift, 0.0f32, VSHIFT_RATE, dt, 0.2f32);
+
+	if (!v.have_goal || caret_x != v.goal.x || caret_y != v.goal.y) {
+		retarget(v, caret_x, caret_y, caret_w, lh);
+	};
+	step_caret(v, caret_w, lh, dt);
+
+	let goal_k = 0.0f32;
+	if (b.length == 0) {
+		goal_k = 1.0f32;
+	};
+	if (first_frame) {
+		v.mascot_k = goal_k;
+	} else {
+		v.mascot_k = anim::approach(v.mascot_k, goal_k, MASCOT_RATE, dt, 0.003f32);
+	};
+
+	// The background and panels are drawn by the calling code (ui.ha) before view_frame.
+	draw_mascot(v, cv, th);
+
+	// Text and cursor do not spill onto the side margins during horizontal scrolling.
 	const clip = irect {
 		x = MARGIN_X: int,
 		y = 0,
