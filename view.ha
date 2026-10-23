@@ -969,33 +969,57 @@ fn view_frame(
 
 	// Text and cursor do not spill onto the side margins during horizontal scrolling.
 	const clip = irect {
-		x = MARGIN_X: int,
-		y = 0,
-		w = (win_w - 2.0 * MARGIN_X + CARET_W): int,
-		h = win_h: int,
+		x = mx: int,
+		y = (cv.oy + MARGIN_Y * cv.scale / 2.0f32): int,
+		w = (cv.w - (gw + 10.0f32 * cv.scale) - MARGIN_X * cv.scale + CARET_W * cv.scale): int,
+		h = (cv.h - MARGIN_Y * cv.scale): int,
 	};
 	sdl_set_render_clip_rect(ren, &clip);
 
-	for (let r = 0z; r < rows; r += 1) {
-		const line = v.top + r;
-		if (line >= buffer::line_count(b)) {
-			// Row is past the end of the file: drop its cache.
-			drop_texture(&v.rows[r]);
-			v.rows[r].valid = false;
-			continue;
+	const (sel_lo, sel_hi) = editor::selection(ed);
+	// Matching bracket next to the cursor (only without a selection).
+	let pair: [2]size = [0, 0];
+	let have_pair = false;
+	if (sel_lo == sel_hi) {
+		match (editor::bracket_pair(ed)) {
+		case let p: (size, size) =>
+			pair = [p.0, p.1];
+			have_pair = true;
+		case void => void;
 		};
+	};
+	ensure_digits(v, ren, font);
+	let sp: [1]u8 = [32];
+	const space_w = text_width(font, sp[..]);
+	const blur_k = anim::blur_samples(v.blur_dy);
 
+	const first = (v.scroll_y / lh): size;
+	let last = first + rows + 1;
+	if (last > line_count - 1) {
+		last = line_count - 1;
+	};
+	for (let line = first; line <= last; line += 1) {
 		const ls = buffer::line_start(b, line);
 		const le = buffer::line_end(b, line);
-		const y = MARGIN_Y + (r: f32) * lh;
+		const slot = line % len(v.rows);
 
+		const lstate = line_state(v, b, line);
 		delete(v.raw[..]);
 		buffer::slice_into(b, ls, le, &v.raw);
+		if (len(v.find_query) > 0) {
+			delete(v.fline[..]);
+			append(v.fline, v.raw...)!;
+		};
 		fill_scratch(v, v.raw);
-		refresh_row(v, ren, font, r, v.scratch);
+		refresh_row(v, ren, font, slot, line, v.scratch, lstate);
 
-		// Selection goes under the text. prefix_width touches the scratch buffers,
-		// but the row text is already copied to the cache.
+		const rx = mx - v.scroll_x;
+		let ry = my + (line: f32) * lh - v.scroll_y;
+		if (v.fx_vshift != 0.0f32 && line >= v.fx_vline) {
+			ry += v.fx_vshift;
+		};
+
+		// The selection is drawn under the text.
 		if (sel_lo != sel_hi && sel_hi > ls && sel_lo <= le) {
 			let a = ls;
 			if (sel_lo > ls) {
@@ -1008,45 +1032,142 @@ fn view_frame(
 			const x0 = prefix_width(v, font, b, ls, a);
 			let x1 = prefix_width(v, font, b, ls, z);
 			if (sel_hi > le) {
+				// The line break is selected too: highlight an "extra" space.
 				x1 += space_w;
 			};
 			if (x1 > x0) {
-				const sel = frect {
-					x = MARGIN_X - v.scroll_x + x0,
-					y = y,
-					w = x1 - x0,
-					h = lh,
-				};
-				sdl_set_render_draw_color(ren, 60, 72, 112, 255);
+				const sel = frect { x = rx + x0, y = ry, w = x1 - x0, h = lh };
+				sdl_set_render_draw_color(ren, th.selection.r, th.selection.g, th.selection.b, 150);
 				sdl_render_fill_rect(ren, &sel);
 			};
 		};
 
-		const row = &v.rows[r];
-		match (row.tex) {
-		case let t: *opaque =>
-			const dst = frect {
-				x = MARGIN_X - v.scroll_x,
-				y = y,
-				w = row.w,
-				h = row.h,
+		// Search matches: a soft rectangle under the text.
+		if (len(v.find_query) > 0) {
+			const nocase = search::ignore_case(v.find_query);
+			const qn = len(v.find_query);
+			let at = 0z;
+			for (true) {
+				const m = match (search::find_next(v.fline, v.find_query, at, nocase)) {
+				case let m: size =>
+					yield m;
+				case void =>
+					break;
+				};
+				const x0 = prefix_width(v, font, b, ls, ls + m);
+				const x1 = prefix_width(v, font, b, ls, ls + m + qn);
+				const current = sel_lo == ls + m && sel_hi == ls + m + qn;
+				let alpha: u8 = 70;
+				if (current) {
+					alpha = 120;
+				};
+				const mr = frect { x = rx + x0, y = ry + 1.0f32, w = x1 - x0, h = lh - 2.0f32 };
+				sdl_set_render_draw_color(ren, th.accent.r, th.accent.g, th.accent.b, alpha);
+				sdl_render_fill_rect(ren, &mr);
+				at = m + qn;
 			};
-			sdl_render_texture(ren, t, null, &dst);
-		case null => void;
 		};
+
+		// Matching brackets: a soft box around both.
+		if (have_pair) {
+			for (let k = 0z; k < 2; k += 1) {
+				if (pair[k] >= ls && pair[k] < le) {
+					const x0 = prefix_width(v, font, b, ls, pair[k]);
+					const x1 = prefix_width(v, font, b, ls, pair[k] + 1);
+					const br = frect { x = rx + x0, y = ry + 1.0f32, w = x1 - x0, h = lh - 2.0f32 };
+					sdl_set_render_draw_color(ren, th.accent.r, th.accent.g, th.accent.b, 60);
+					sdl_render_fill_rect(ren, &br);
+					const ul = frect { x = rx + x0, y = ry + lh - 2.0f32 * cv.scale, w = x1 - x0, h = 1.5f32 * cv.scale };
+					sdl_set_render_draw_color(ren, th.accent.r, th.accent.g, th.accent.b, 200);
+					sdl_render_fill_rect(ren, &ul);
+				};
+			};
+		};
+
+		// Soft highlight of the line with the caret (not while selecting).
+		if (line == cur_line && sel_lo == sel_hi) {
+			const hl = frect { x = cv.ox, y = ry, w = cv.w, h = lh };
+			sdl_set_render_draw_color(ren, th.fg.r, th.fg.g, th.fg.b, 12);
+			sdl_render_fill_rect(ren, &hl);
+		};
+
+		draw_row(v, ren, th, &v.rows[slot], line, rx, ry, blur_k, v.blur_dy);
 	};
 
-	if (caret_on) {
-		const caret = frect {
-			x = MARGIN_X - v.scroll_x + cw,
-			y = MARGIN_Y + ((cur_line - v.top): f32) * lh,
-			w = CARET_W,
-			h = lh,
-		};
-		sdl_set_render_draw_color(ren, 130, 170, 255, 255);
-		sdl_render_fill_rect(ren, &caret);
+	// Cursor: glow in two layers and a bright core.
+	const bl = anim::blink_at(idle_ms);
+	if (bl.alpha > 0.0f32) {
+		const ox = mx - v.scroll_x;
+		const oy = my - v.scroll_y;
+		draw_caret(v, ren, ox, oy, th.accent, 0.08f32 * bl.alpha, 6.0f32 * cv.scale);
+		draw_caret(v, ren, ox, oy, th.accent, 0.16f32 * bl.alpha, 3.0f32 * cv.scale);
+		draw_caret(v, ren, ox, oy, th.accent, bl.alpha, 0.0f32);
 	};
+
+	// Line numbers: their own clip, they do not scroll horizontally.
+	const gclip = irect { x = cv.ox: int, y = cv.oy: int, w = (gw + 2.0f32): int, h = cv.h: int };
+	sdl_set_render_clip_rect(ren, &gclip);
+	const dim = theme::rgb {
+		r = ((th.fg.r: u32 + th.bg.r: u32 * 2) / 3): u8,
+		g = ((th.fg.g: u32 + th.bg.g: u32 * 2) / 3): u8,
+		b = ((th.fg.b: u32 + th.bg.b: u32 * 2) / 3): u8,
+	};
+	for (let line = first; line <= last; line += 1) {
+		let ry = my + (line: f32) * lh - v.scroll_y;
+		if (v.fx_vshift != 0.0f32 && line >= v.fx_vline) {
+			ry += v.fx_vshift;
+		};
+		if (line == cur_line) {
+			draw_number(v, ren, line + 1, cv.ox + gw - 14.0f32 * cv.scale, ry, lh, th.accent, 255);
+		} else {
+			draw_number(v, ren, line + 1, cv.ox + gw - 14.0f32 * cv.scale, ry, lh, dim, 190);
+		};
+	};
+	// A thin divider between the numbers and the text.
+	const dv = frect { x = cv.ox + gw, y = cv.oy, w = 1.0f32, h = cv.h };
+	sdl_set_render_draw_color(ren, th.fg.r, th.fg.g, th.fg.b, 14);
+	sdl_render_fill_rect(ren, &dv);
 
 	sdl_set_render_clip_rect(ren, null);
-	sdl_render_present(ren);
+
+	// Is the next frame needed immediately?
+	let moving = false;
+	if (anim::absf(v.scroll_y - v.target_y) > 0.01f32
+			|| anim::absf(v.scroll_x - v.target_x) > 0.01f32) {
+		moving = true;
+	};
+	for (let i = 0z; i < 4; i += 1) {
+		const tx = v.goal.x + CORNER_U[i] * caret_w;
+		const ty = v.goal.y + CORNER_V[i] * lh;
+		if (anim::absf(v.caret[i].x - tx) > 0.01f32 || anim::absf(v.caret[i].y - ty) > 0.01f32) {
+			moving = true;
+		};
+	};
+	if (v.fx_pop < 1.0f32 || v.fx_slide != 0.0f32 || v.fx_vshift != 0.0f32) {
+		moving = true;
+	};
+	if (anim::absf(v.mascot_k - goal_k) > 0.001f32) {
+		moving = true;
+	};
+	if (bl.wait_ms == 0) {
+		moving = true;
+	};
+	return pace { animating = moving, wake_ms = bl.wait_ms };
+};
+
+// Resets the view state when the document changes (a different file).
+fn view_reset(v: *view) void = {
+	view_invalidate(v);
+	v.scroll_x = 0.0;
+	v.scroll_y = 0.0;
+	v.target_x = 0.0;
+	v.target_y = 0.0;
+	v.have_goal = false;
+	v.last_cur = 0;
+	v.seen_serial = 0;
+	v.states_n = 0;
+	v.fx_on = false;
+	v.fx_pop = 1.0;
+	v.fx_slide = 0.0;
+	v.fx_vshift = 0.0;
 };
