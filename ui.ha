@@ -829,3 +829,177 @@ fn draw_status(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	const rw = text_w(u, cv, right);
 	draw_text(u, cv, right, cv.w - rw - 14.0f32 * s, ty, if (u.modified) th.accent else dim, 1.0f32);
 };
+
+fn draw_sidebar(u: *ui, cv: *canvas, th: *theme::theme) void = {
+	const s = cv.scale;
+	const ren = cv.ren;
+	const w = u.sb_cur;
+	if (w < 2.0f32) {
+		return;
+	};
+	const top = TOOLBAR_H * s;
+	const bot = cv.h - STATUS_H * s;
+	fill(ren, 0.0, top, w, bot - top, panel_color(th, 0.05f32), panel_alpha(th));
+	add_hit(u, action::NONE, 0, 0.0, top, w, bot - top);
+	// Divider border: highlighted on hover and while dragging.
+	const sx = w - 3.0f32 * s;
+	const k = hover_k(u, action::SPLITTER, over(u, sx - 2.0f32 * s, top, 8.0f32 * s, bot - top) || u.dragging);
+	fill(ren, w - 1.0f32, top, 1.0f32, bot - top, th.accent, 0.15f32 + 0.5f32 * k);
+	fill(ren, w - 3.0f32 * s, top, 3.0f32 * s, bot - top, th.accent, 0.12f32 * k);
+
+	const clip = irect { x = 0, y = top: int, w = w: int, h = (bot - top): int };
+	sdl_set_render_clip_rect(ren, &clip);
+
+	const dim = mix(th.fg, th.bg, 0.35f32);
+	const hh = 36.0f32 * s;
+	if (!u.has_tree) {
+		const cx = w / 2.0f32;
+		const msg = "No project open";
+		const tw = text_w(u, cv, msg);
+		draw_text(u, cv, msg, cx - tw / 2.0f32, top + 40.0f32 * s, dim, 1.0f32);
+		const label = "Open folder";
+		const bw = text_w(u, cv, label) + 28.0f32 * s;
+		const bh = 32.0f32 * s;
+		const bx = cx - bw / 2.0f32;
+		const by = top + 80.0f32 * s;
+		const hk = hover_k(u, action::OPEN_PROJECT, over(u, bx, by, bw, bh));
+		rrect(u, ren, bx, by, bw, bh, 9.0f32 * s, th.accent, 0.16f32 + 0.2f32 * hk);
+		draw_text(u, cv, label, bx + 14.0f32 * s, by + (bh - cv.lh) / 2.0f32, th.fg, 1.0f32);
+		add_hit(u, action::OPEN_PROJECT, 0, bx, by, bw, bh);
+		sdl_set_render_clip_rect(ren, null);
+		return;
+	};
+
+	// Header: project name and the "+ new file" button.
+	const pname = paths::basename(u.tr.root);
+	draw_text(u, cv, pname, 14.0f32 * s, top + (hh - cv.lh) / 2.0f32, th.accent, 1.0f32);
+	const pbx = w - 34.0f32 * s;
+	const pby = top + 6.0f32 * s;
+	const pbs = hh - 12.0f32 * s;
+	const pk = hover_k(u, action::NEW_FILE, over(u, pbx, pby, pbs, pbs));
+	rrect(u, ren, pbx, pby, pbs, pbs, 7.0f32 * s, th.accent, 0.08f32 + 0.22f32 * pk);
+	fill(ren, pbx + pbs / 2.0f32 - 5.0f32 * s, pby + pbs / 2.0f32 - 1.0f32 * s, 10.0f32 * s, 2.0f32 * s, th.fg, 0.9f32);
+	fill(ren, pbx + pbs / 2.0f32 - 1.0f32 * s, pby + pbs / 2.0f32 - 5.0f32 * s, 2.0f32 * s, 10.0f32 * s, th.fg, 0.9f32);
+	add_hit(u, action::NEW_FILE, 0, pbx, pby, pbs, pbs);
+
+	// Tree rows with smooth scrolling.
+	const row_h = cv.lh * 1.15f32;
+	const list_top = top + hh;
+	const list_h = bot - list_top;
+	let content = (len(u.tr.entries): f32) * row_h + 10.0f32 * s;
+	let max_scroll = content - list_h;
+	if (max_scroll < 0.0f32) {
+		max_scroll = 0.0f32;
+	};
+	if (u.tree_scroll > max_scroll) {
+		u.tree_scroll = max_scroll;
+	};
+	if (u.tree_scroll < 0.0f32) {
+		u.tree_scroll = 0.0f32;
+	};
+	u.tree_scroll_cur = anim::approach(u.tree_scroll_cur, u.tree_scroll, 18.0f32, u.dt, 0.3f32);
+	if (u.tree_scroll_cur != u.tree_scroll) {
+		u.busy = true;
+	};
+
+	const list_clip = irect { x = 0, y = list_top: int, w = w: int, h = list_h: int };
+	sdl_set_render_clip_rect(ren, &list_clip);
+
+	if (len(u.tr.entries) == 0) {
+		draw_text(u, cv, "Folder is empty", 14.0f32 * s, list_top + 8.0f32 * s, dim, 1.0f32);
+	};
+	for (let i = 0z; i < len(u.tr.entries); i += 1) {
+		const y = list_top + (i: f32) * row_h - u.tree_scroll_cur;
+		if (y + row_h < list_top || y > bot) {
+			continue;
+		};
+		const e = &u.tr.entries[i];
+		const rx = 6.0f32 * s;
+		const rw = w - 12.0f32 * s - 3.0f32 * s;
+		const is_cur = e.path == u.file_path;
+		const is_sel = e.path == u.sel_path;
+		const hov = over(u, 0.0, y, w, row_h) && u.my >= list_top && !u.dragging;
+		if (is_sel) {
+			rrect(u, ren, rx, y, rw, row_h, 6.0f32 * s, th.selection, 0.75f32);
+		} else if (hov) {
+			rrect(u, ren, rx, y, rw, row_h, 6.0f32 * s, th.fg, 0.07f32);
+		};
+		if (is_cur) {
+			rrect(u, ren, rx, y, rw, row_h, 6.0f32 * s, th.accent, 0.14f32);
+			fill(ren, rx, y + 4.0f32 * s, 3.0f32 * s, row_h - 8.0f32 * s, th.accent, 0.9f32);
+		};
+		const ix = 14.0f32 * s + (e.depth: f32) * 14.0f32 * s;
+		const cy = y + row_h / 2.0f32;
+		if (e.is_dir) {
+			arrow(u, ren, ix + 4.0f32 * s, cy, 8.0f32 * s, e.open, th.accent, 0.9f32);
+		};
+		draw_entry_icon(u, ren, e.name, e.is_dir, e.open, ix + 12.0f32 * s, cy, s);
+		let col = th.fg;
+		if (e.is_dir) {
+			col = mix(th.fg, th.accent, 0.25f32);
+		};
+		draw_text(u, cv, e.name, ix + 36.0f32 * s, y + (row_h - cv.lh) / 2.0f32, col, 0.95f32);
+		// Click area clipped to the visible part of the list.
+		let hy = y;
+		let hh2 = row_h;
+		if (hy < list_top) {
+			hh2 -= list_top - hy;
+			hy = list_top;
+		};
+		if (hy + hh2 > bot) {
+			hh2 = bot - hy;
+		};
+		if (hh2 > 0.0f32) {
+			add_hit(u, action::TREE_ROW, i, 0.0, hy, w - 4.0f32 * s, hh2);
+		};
+	};
+	sdl_set_render_clip_rect(ren, null);
+
+	// The divider border is registered last: it lies above the rows.
+	add_hit(u, action::SPLITTER, 0, sx - 2.0f32 * s, top, 8.0f32 * s, bot - top);
+};
+
+fn draw_menu(u: *ui, cv: *canvas, th: *theme::theme) void = {
+	if (u.menu == action::NONE) {
+		return;
+	};
+	const s = cv.scale;
+	const ren = cv.ren;
+	let items: []item = file_items[..];
+	let mx = u.menu_x[0];
+	if (u.menu == action::MENU_PROJECT) {
+		items = project_items[..];
+		mx = u.menu_x[1];
+	};
+	// Click outside the menu closes it.
+	add_hit(u, action::DISMISS, 0, 0.0, 0.0, cv.w, cv.h);
+
+	let w = 0.0f32;
+	for (let i = 0z; i < len(items); i += 1) {
+		const iw = text_w(u, cv, items[i].label) + text_w(u, cv, items[i].hint) + 70.0f32 * s;
+		if (iw > w) {
+			w = iw;
+		};
+	};
+	const ih = 32.0f32 * s;
+	const top = TOOLBAR_H * s - 4.0f32 * s;
+	const h = (len(items): f32) * ih + 12.0f32 * s;
+	rrect(u, ren, mx + 3.0f32 * s, top + 4.0f32 * s, w, h, 10.0f32 * s, theme::rgb { r = 0, g = 0, b = 0 }, 0.28f32);
+	rrect(u, ren, mx - 1.0f32, top - 1.0f32, w + 2.0f32, h + 2.0f32, 10.0f32 * s, th.accent, 0.35f32);
+	rrect(u, ren, mx, top, w, h, 10.0f32 * s, panel_color(th, 0.10f32), 0.98f32);
+	const dim = mix(th.fg, th.bg, 0.45f32);
+	for (let i = 0z; i < len(items); i += 1) {
+		const y = top + 6.0f32 * s + (i: f32) * ih;
+		const hov = over(u, mx, y, w, ih);
+		if (hov) {
+			rrect(u, ren, mx + 5.0f32 * s, y, w - 10.0f32 * s, ih, 7.0f32 * s, th.accent, 0.22f32);
+		};
+		const ty = y + (ih - cv.lh) / 2.0f32;
+		draw_text(u, cv, items[i].label, mx + 16.0f32 * s, ty, th.fg, 1.0f32);
+		const hw = text_w(u, cv, items[i].hint);
+		draw_text(u, cv, items[i].hint, mx + w - hw - 16.0f32 * s, ty, dim, 1.0f32);
+		add_hit(u, items[i].act, 0, mx + 4.0f32 * s, y, w - 8.0f32 * s, ih);
+	};
+};
+
+// Tab bar above the editor.
