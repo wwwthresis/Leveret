@@ -473,3 +473,359 @@ fn fill(ren: *opaque, x: f32, y: f32, w: f32, h: f32, col: theme::rgb, a: f32) v
 	const r = frect { x = x, y = y, w = w, h = h };
 	sdl_render_fill_rect(ren, &r);
 };
+
+const ARC_C: [5]f32 = [1.0, 0.9239, 0.7071, 0.3827, 0.0];
+const ARC_S: [5]f32 = [0.0, 0.3827, 0.7071, 0.9239, 1.0];
+
+fn push_vertex(u: *ui, x: f32, y: f32, col: theme::rgb, a: f32) void = {
+	append(u.verts, vertex {
+		x = x,
+		y = y,
+		r = (col.r: f32) / 255.0f32,
+		g = (col.g: f32) / 255.0f32,
+		b = (col.b: f32) / 255.0f32,
+		a = clampf(a),
+		tu = 0.0,
+		tv = 0.0,
+	})!;
+};
+
+// Rounded rectangle: a fan from the center along the perimeter (5 points per corner).
+fn rrect(u: *ui, ren: *opaque, x: f32, y: f32, w: f32, h: f32, r: f32, col: theme::rgb, a: f32) void = {
+	if (w <= 0.0f32 || h <= 0.0f32 || a <= 0.0f32) {
+		return;
+	};
+	let rad = r;
+	if (rad > w / 2.0f32) {
+		rad = w / 2.0f32;
+	};
+	if (rad > h / 2.0f32) {
+		rad = h / 2.0f32;
+	};
+	delete(u.verts[..]);
+	push_vertex(u, x + w / 2.0f32, y + h / 2.0f32, col, a);
+	for (let k = 0z; k < 5; k += 1) {
+		push_vertex(u, x + rad - rad * ARC_C[k], y + rad - rad * ARC_S[k], col, a);
+	};
+	for (let k = 0z; k < 5; k += 1) {
+		push_vertex(u, x + w - rad + rad * ARC_S[k], y + rad - rad * ARC_C[k], col, a);
+	};
+	for (let k = 0z; k < 5; k += 1) {
+		push_vertex(u, x + w - rad + rad * ARC_C[k], y + h - rad + rad * ARC_S[k], col, a);
+	};
+	for (let k = 0z; k < 5; k += 1) {
+		push_vertex(u, x + rad - rad * ARC_S[k], y + h - rad + rad * ARC_C[k], col, a);
+	};
+	let idx: [60]int = [0...];
+	for (let i = 0; i < 20; i += 1) {
+		idx[i * 3] = 0;
+		idx[i * 3 + 1] = i + 1;
+		idx[i * 3 + 2] = (i + 1) % 20 + 1;
+	};
+	sdl_render_geometry(ren, null, &u.verts[0], 21, &idx[0], 60);
+};
+
+// Arrow triangle: right (collapsed) or down (expanded).
+fn arrow(u: *ui, ren: *opaque, cx: f32, cy: f32, s: f32, down: bool, col: theme::rgb, a: f32) void = {
+	delete(u.verts[..]);
+	if (down) {
+		push_vertex(u, cx - s / 2.0f32, cy - s / 4.0f32, col, a);
+		push_vertex(u, cx + s / 2.0f32, cy - s / 4.0f32, col, a);
+		push_vertex(u, cx, cy + s / 2.0f32 - s / 4.0f32, col, a);
+	} else {
+		push_vertex(u, cx - s / 4.0f32, cy - s / 2.0f32, col, a);
+		push_vertex(u, cx + s / 2.0f32 - s / 4.0f32, cy, col, a);
+		push_vertex(u, cx - s / 4.0f32, cy + s / 2.0f32, col, a);
+	};
+	const idx: [3]int = [0, 1, 2];
+	sdl_render_geometry(ren, null, &u.verts[0], 3, &idx[0], 3);
+};
+
+// ---- drawing: text ----
+
+fn text_index(u: *ui, cv: *canvas, s: str) (size | void) = {
+	if (len(s) == 0) {
+		return void;
+	};
+	for (let i = 0z; i < len(u.cache); i += 1) {
+		if (u.cache[i].key == s) {
+			return i;
+		};
+	};
+	if (len(u.cache) >= 200) {
+		ui_flush(u);
+	};
+	const bytes = strings::toutf8(s);
+	let tex: nullable *opaque = null;
+	let w = 0.0f32;
+	let h = 0.0f32;
+	const white = color { r = 255, g = 255, b = 255, a = 255 };
+	match (ttf_render_text_blended(cv.font, &bytes[0]: *const c::char, len(bytes), white)) {
+	case let surf: *opaque =>
+		tex = sdl_create_texture_from_surface(cv.ren, surf);
+		sdl_destroy_surface(surf);
+	case null => void;
+	};
+	match (tex) {
+	case let t: *opaque =>
+		sdl_get_texture_size(t, &w, &h);
+	case null => void;
+	};
+	append(u.cache, tentry { key = strings::dup(s)!, tex = tex, w = w, h = h })!;
+	return len(u.cache) - 1;
+};
+
+fn text_w(u: *ui, cv: *canvas, s: str) f32 = {
+	match (text_index(u, cv, s)) {
+	case let i: size =>
+		return u.cache[i].w;
+	case void =>
+		return 0.0;
+	};
+};
+
+// Draws a string with color col, returns its width.
+fn draw_text(u: *ui, cv: *canvas, s: str, x: f32, y: f32, col: theme::rgb, a: f32) f32 = {
+	let w = 0.0f32;
+	match (text_index(u, cv, s)) {
+	case let i: size =>
+		const e = &u.cache[i];
+		w = e.w;
+		match (e.tex) {
+		case let t: *opaque =>
+			sdl_set_texture_color_mod(t, col.r, col.g, col.b);
+			sdl_set_texture_alpha_mod(t, (clampf(a) * 255.0f32): u8);
+			const dst = frect { x = x, y = y, w = e.w, h = e.h };
+			sdl_render_texture(cv.ren, t, null, &dst);
+		case null => void;
+		};
+	case void => void;
+	};
+	return w;
+};
+
+// ---- drawing: click areas ----
+
+fn add_hit(u: *ui, act: action, arg: size, x: f32, y: f32, w: f32, h: f32) void = {
+	append(u.hits, hit { act = act, arg = arg, x = x, y = y, w = w, h = h })!;
+};
+
+fn over(u: *ui, x: f32, y: f32, w: f32, h: f32) bool =
+	!ui_modal(u) && u.mx >= x && u.mx < x + w && u.my >= y && u.my < y + h;
+
+// Smooth hover highlight: a value 0..1 for this action.
+fn hover_k(u: *ui, act: action, on: bool) f32 = {
+	const i = (act: u8): size;
+	let goal = 0.0f32;
+	if (on) {
+		goal = 1.0f32;
+	};
+	u.hover[i] = anim::approach(u.hover[i], goal, 18.0f32, u.dt, 0.01f32);
+	if (u.hover[i] != goal) {
+		u.busy = true;
+	};
+	return u.hover[i];
+};
+
+// ---- frame layout ----
+
+// Editor rectangle after the panels have been drawn around it.
+type layout = struct {
+	x: f32,
+	y: f32,
+	w: f32,
+	h: f32,
+};
+
+// Start of the frame: advances panel animations and returns the editor area.
+fn ui_layout(u: *ui, cw: f32, ch: f32, scale: f32, dt: f32) layout = {
+	u.dt = dt;
+	u.busy = false;
+	delete(u.hits[..]);
+
+	const max_w = cw / scale * SB_MAX_FRACTION;
+	if (u.sb_target > max_w && max_w > SB_MIN) {
+		u.sb_target = max_w;
+	};
+	let goal = 0.0f32;
+	if (u.sb_open) {
+		goal = u.sb_target * scale;
+	};
+	if (u.dragging) {
+		u.sb_cur = goal;
+	} else {
+		u.sb_cur = anim::approach(u.sb_cur, goal, 16.0f32, dt, 0.5f32);
+		if (u.sb_cur != goal) {
+			u.busy = true;
+		};
+	};
+
+	if (u.prompt) {
+		u.prompt_k = anim::approach(u.prompt_k, 1.0f32, 22.0f32, dt, 0.005f32);
+		if (u.prompt_k != 1.0f32) {
+			u.busy = true;
+		};
+	};
+	let ag = 0.0f32;
+	if (u.about) {
+		ag = 1.0f32;
+	};
+	u.about_k = anim::approach(u.about_k, ag, 22.0f32, dt, 0.005f32);
+	if (u.about_k != ag) {
+		u.busy = true;
+	};
+
+	if (u.toast_t > 0.0f32) {
+		u.toast_t -= dt;
+		u.busy = true;
+		if (u.toast_t < 0.0f32) {
+			u.toast_t = 0.0;
+		};
+	};
+
+	const top = (TOOLBAR_H + TAB_H) * scale;
+	const bottom = STATUS_H * scale;
+	u.ed_x = u.sb_cur;
+	u.ed_y = top;
+	u.ed_w = cw - u.sb_cur;
+	u.ed_h = ch - top - bottom;
+	if (u.find) {
+		u.find_k = anim::approach(u.find_k, 1.0f32, 24.0f32, dt, 0.005f32);
+	} else {
+		u.find_k = anim::approach(u.find_k, 0.0f32, 24.0f32, dt, 0.005f32);
+	};
+	if (u.find_k != 0.0f32 && u.find_k != 1.0f32) {
+		u.busy = true;
+	};
+	return layout { x = u.sb_cur, y = top, w = cw - u.sb_cur, h = ch - top - bottom };
+};
+
+// ---- drawing: panels ----
+
+fn panel_color(th: *theme::theme, t: f32) theme::rgb = mix(th.bg, th.fg, t);
+
+fn panel_alpha(th: *theme::theme) f32 = {
+	const a = th.opacity + 0.05f32;
+	if (a > 1.0f32) {
+		return 1.0f32;
+	};
+	return a;
+};
+
+// Toolbar button with a label.
+fn tbutton(
+	u: *ui,
+	cv: *canvas,
+	th: *theme::theme,
+	act: action,
+	label: str,
+	x: f32,
+	y: f32,
+	h: f32,
+	menu: bool,
+	active: bool,
+) f32 = {
+	const s = cv.scale;
+	const pad = 12.0f32 * s;
+	const chev = if (menu) 14.0f32 * s else 0.0f32;
+	const tw = text_w(u, cv, label);
+	const w = tw + 2.0f32 * pad + chev;
+	const k = hover_k(u, act, over(u, x, y, w, h));
+	let a = 0.10f32 * k;
+	if (active) {
+		a = 0.20f32;
+	} else {
+		a += 0.10f32 * k;
+	};
+	rrect(u, cv.ren, x, y, w, h, 8.0f32 * s, th.accent, a);
+	const ty = y + (h - cv.lh) / 2.0f32;
+	draw_text(u, cv, label, x + pad, ty, th.fg, 0.92f32);
+	if (menu) {
+		arrow(u, cv.ren, x + pad + tw + 8.0f32 * s, y + h / 2.0f32, 7.0f32 * s, true, th.fg, 0.7f32);
+	};
+	add_hit(u, act, 0, x, y, w, h);
+	return w;
+};
+
+fn draw_toolbar(u: *ui, cv: *canvas, th: *theme::theme) void = {
+	const s = cv.scale;
+	const ren = cv.ren;
+	const h = TOOLBAR_H * s;
+	fill(ren, 0.0, 0.0, cv.w, h, panel_color(th, 0.07f32), panel_alpha(th));
+	add_hit(u, action::NONE, 0, 0.0, 0.0, cv.w, h);
+	fill(ren, 0.0, h - 1.0f32, cv.w, 1.0f32, th.accent, 0.22f32);
+
+	const bh = 30.0f32 * s;
+	const by = (h - bh) / 2.0f32;
+	let x = 10.0f32 * s;
+
+	// Project panel button: three bars.
+	const k = hover_k(u, action::SIDEBAR, over(u, x, by, bh, bh));
+	let sa = 0.10f32 * k + 0.10f32 * k;
+	if (u.sb_open) {
+		sa += 0.12f32;
+	};
+	rrect(u, ren, x, by, bh, bh, 8.0f32 * s, th.accent, sa);
+	for (let i = 0; i < 3; i += 1) {
+		fill(ren, x + 8.0f32 * s, by + 9.0f32 * s + (i: f32) * 5.0f32 * s, bh - 16.0f32 * s, 2.0f32 * s, th.fg, 0.85f32);
+	};
+	add_hit(u, action::SIDEBAR, 0, x, by, bh, bh);
+	x += bh + 10.0f32 * s;
+
+	u.menu_x[0] = x;
+	x += tbutton(u, cv, th, action::MENU_FILE, "File", x, by, bh, true, u.menu == action::MENU_FILE) + 4.0f32 * s;
+	u.menu_x[1] = x;
+	x += tbutton(u, cv, th, action::MENU_PROJECT, "Project", x, by, bh, true, u.menu == action::MENU_PROJECT) + 4.0f32 * s;
+
+	fill(ren, x + 4.0f32 * s, by + 5.0f32 * s, 1.0f32, bh - 10.0f32 * s, th.fg, 0.18f32);
+	x += 12.0f32 * s;
+	x += tbutton(u, cv, th, action::SAVE, "Save", x, by, bh, false, false) + 4.0f32 * s;
+	x += tbutton(u, cv, th, action::UNDO, "Undo", x, by, bh, false, false) + 4.0f32 * s;
+	x += tbutton(u, cv, th, action::REDO, "Redo", x, by, bh, false, false) + 4.0f32 * s;
+	x += tbutton(u, cv, th, action::FIND, "Find", x, by, bh, false, u.find);
+
+	// Right to left: "About Leveret" and window opacity.
+	let r = cv.w - 10.0f32 * s;
+	const about_w = text_w(u, cv, "About Leveret") + 24.0f32 * s;
+	tbutton(u, cv, th, action::ABOUT, "About Leveret", r - about_w, by, bh, false, u.about);
+	r -= about_w + 4.0f32 * s;
+	const label = fmt::asprintf("Opacity {}%", u.opacity_pct)!;
+	defer free(label);
+	const ow = text_w(u, cv, label) + 24.0f32 * s;
+	tbutton(u, cv, th, action::OPACITY, label, r - ow, by, bh, false, false);
+};
+
+fn name_of_file(path: str) str = {
+	if (len(path) == 0) {
+		return "[untitled]";
+	};
+	return paths::basename(path);
+};
+
+fn draw_status(u: *ui, cv: *canvas, th: *theme::theme) void = {
+	const s = cv.scale;
+	const ren = cv.ren;
+	const h = STATUS_H * s;
+	const y = cv.h - h;
+	fill(ren, 0.0, y, cv.w, h, panel_color(th, 0.07f32), panel_alpha(th));
+	add_hit(u, action::NONE, 0, 0.0, y, cv.w, h);
+	fill(ren, 0.0, y, cv.w, 1.0f32, th.accent, 0.18f32);
+	const dim = mix(th.fg, th.bg, 0.35f32);
+	const ty = y + (h - cv.lh) / 2.0f32;
+
+	const pos = fmt::asprintf("Ln {}, Col {}", u.line, u.col)!;
+	defer free(pos);
+	let x = 14.0f32 * s;
+	const pw = draw_text(u, cv, pos, x, ty, dim, 1.0f32);
+	// Clicking the position opens "Go to line".
+	add_hit(u, action::GOTO_LINE, 0, x - 6.0f32 * s, y, pw + 12.0f32 * s, h);
+	x += pw + 18.0f32 * s;
+	x += draw_text(u, cv, "UTF-8", x, ty, dim, 1.0f32);
+
+	let name = name_of_file(u.file_path);
+	const tag = u.lang_name;
+	const right = fmt::asprintf("{}{}   {}", if (u.modified) "● " else "", name, tag)!;
+	defer free(right);
+	const rw = text_w(u, cv, right);
+	draw_text(u, cv, right, cv.w - rw - 14.0f32 * s, ty, if (u.modified) th.accent else dim, 1.0f32);
+};
