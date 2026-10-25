@@ -1255,3 +1255,267 @@ fn draw_about(u: *ui, cv: *canvas, th: *theme::theme, mascot: nullable *opaque, 
 	const bwid = text_w(u, cv, bye);
 	draw_text(u, cv, bye, bx + (bw - bwid) / 2.0f32, by + bh - cv.lh - 12.0f32 * s, dim, k);
 };
+
+// ---- find bar ----
+
+fn ui_open_find(u: *ui, initial: []u8) void = {
+	u.find = true;
+	u.menu = action::NONE;
+	u.focus_repl = false;
+	if (len(initial) > 0) {
+		delete(u.find_text[..]);
+		append(u.find_text, initial...)!;
+	};
+};
+
+fn ui_open_replace(u: *ui, initial: []u8) void = {
+	ui_open_find(u, initial);
+	u.find_replace = true;
+	u.focus_repl = len(u.find_text) > 0;
+};
+
+fn ui_close_find(u: *ui) void = {
+	u.find = false;
+};
+
+fn find_active(u: *ui) []u8 = if (u.focus_repl && u.find_replace) u.repl_text else u.find_text;
+
+fn ui_find_backspace(u: *ui) void = {
+	let t = find_active(u);
+	let n = len(t);
+	if (n == 0) {
+		return;
+	};
+	n -= 1;
+	for (n > 0 && (t[n] & 0xC0) == 0x80) {
+		n -= 1;
+	};
+	delete(t[n..]);
+	if (u.focus_repl && u.find_replace) {
+		u.repl_text = t;
+	} else {
+		u.find_text = t;
+	};
+};
+
+fn ui_find_insert(u: *ui, s: []u8) void = {
+	let t = find_active(u);
+	for (let i = 0z; i < len(s); i += 1) {
+		if (s[i] != 10 && s[i] != 13) {
+			append(t, s[i])!;
+		};
+	};
+	if (u.focus_repl && u.find_replace) {
+		u.repl_text = t;
+	} else {
+		u.find_text = t;
+	};
+};
+
+// Mouse cursor shape for the current mouse position (CURSOR_* from sdl.ha).
+fn ui_cursor_kind(u: *ui) u32 = {
+	if (u.dragging) {
+		return CURSOR_EW_RESIZE;
+	};
+	match (hit_at(u, u.mx, u.my)) {
+	case let i: size =>
+		switch (u.hits[i].act) {
+		case action::SPLITTER =>
+			return CURSOR_EW_RESIZE;
+		case action::FOCUS_FIND, action::FOCUS_REPLACE =>
+			return CURSOR_TEXT;
+		case action::NONE, action::DISMISS, action::PROMPT_CANCEL, action::CLOSE_ABOUT =>
+			return CURSOR_DEFAULT;
+		case =>
+			return CURSOR_POINTER;
+		};
+	case void =>
+		if (ui_modal(u)) {
+			return CURSOR_DEFAULT;
+		};
+		return CURSOR_TEXT;
+	};
+};
+
+// Small solid triangle pointing up or down inside a button.
+fn tri(u: *ui, ren: *opaque, cx: f32, cy: f32, s: f32, up: bool, col: theme::rgb, a: f32) void = {
+	delete(u.verts[..]);
+	if (up) {
+		push_vertex(u, cx - s / 2.0f32, cy + s / 4.0f32, col, a);
+		push_vertex(u, cx + s / 2.0f32, cy + s / 4.0f32, col, a);
+		push_vertex(u, cx, cy - s / 2.0f32 + s / 4.0f32, col, a);
+	} else {
+		push_vertex(u, cx - s / 2.0f32, cy - s / 4.0f32, col, a);
+		push_vertex(u, cx + s / 2.0f32, cy - s / 4.0f32, col, a);
+		push_vertex(u, cx, cy + s / 2.0f32 - s / 4.0f32, col, a);
+	};
+	const idx: [3]int = [0, 1, 2];
+	sdl_render_geometry(ren, null, &u.verts[0], 3, &idx[0], 3);
+};
+
+fn find_button(u: *ui, cv: *canvas, th: *theme::theme, act: action, x: f32, y: f32, sz: f32, k: f32) void = {
+	const s = cv.scale;
+	const hk = hover_k(u, act, over(u, x, y, sz, sz));
+	rrect(u, cv.ren, x, y, sz, sz, 7.0f32 * s, th.accent, (0.06f32 + 0.24f32 * hk) * k);
+	const cx = x + sz / 2.0f32;
+	const cy = y + sz / 2.0f32;
+	if (act == action::FIND_PREV) {
+		tri(u, cv.ren, cx, cy, 9.0f32 * s, true, th.fg, 0.9f32 * k);
+	} else if (act == action::FIND_NEXT) {
+		tri(u, cv.ren, cx, cy, 9.0f32 * s, false, th.fg, 0.9f32 * k);
+	} else {
+		const tw = text_w(u, cv, "×");
+		draw_text(u, cv, "×", cx - tw / 2.0f32, y + (sz - cv.lh) / 2.0f32, th.fg, 0.9f32 * k);
+	};
+	add_hit(u, act, 0, x, y, sz, sz);
+};
+
+// A single-line input field of the find bar.
+fn draw_field(
+	u: *ui, cv: *canvas, th: *theme::theme, text: []u8, hint: str,
+	fx: f32, fy: f32, fw: f32, fh: f32, focused: bool, act: action, k: f32, idle_ms: u64,
+) void = {
+	const s = cv.scale;
+	const ren = cv.ren;
+	if (focused) {
+		rrect(u, ren, fx - 1.0f32 * s, fy - 1.0f32 * s, fw + 2.0f32 * s, fh + 2.0f32 * s, 9.0f32 * s, th.accent, 0.55f32 * k);
+	};
+	rrect(u, ren, fx, fy, fw, fh, 8.0f32 * s, mix(th.bg, th.fg, 0.14f32), k);
+	add_hit(u, act, 0, fx, fy, fw, fh);
+	const clip = irect { x = (fx + 6.0f32 * s): int, y = fy: int, w = (fw - 12.0f32 * s): int, h = fh: int };
+	sdl_set_render_clip_rect(ren, &clip);
+	const query = match (strings::fromutf8(text)) {
+	case let q: str =>
+		yield q;
+	case =>
+		yield "";
+	};
+	const tw = text_w(u, cv, query);
+	let shift = 0.0f32;
+	const room = fw - 26.0f32 * s;
+	if (tw > room) {
+		shift = tw - room;
+	};
+	const tx = fx + 10.0f32 * s - shift;
+	const ty = fy + (fh - cv.lh) / 2.0f32;
+	if (len(query) == 0) {
+		draw_text(u, cv, hint, tx, ty, mix(th.fg, th.bg, 0.5f32), k);
+	} else {
+		draw_text(u, cv, query, tx, ty, th.fg, k);
+	};
+	if (focused) {
+		const bl = anim::blink_at(idle_ms);
+		fill(ren, tx + tw + 1.0f32, ty + 2.0f32 * s, 2.0f32 * s, cv.lh - 4.0f32 * s, th.accent, bl.alpha * k);
+	};
+	sdl_set_render_clip_rect(ren, null);
+};
+
+// A small text button of the replace row.
+fn text_button(u: *ui, cv: *canvas, th: *theme::theme, label: str, act: action, x: f32, y: f32, w: f32, h: f32, k: f32) void = {
+	const s = cv.scale;
+	const hk = hover_k(u, act, over(u, x, y, w, h));
+	rrect(u, cv.ren, x, y, w, h, 7.0f32 * s, th.accent, (0.10f32 + 0.26f32 * hk) * k);
+	const tw = text_w(u, cv, label);
+	draw_text(u, cv, label, x + (w - tw) / 2.0f32, y + (h - cv.lh) / 2.0f32, th.fg, 0.95f32 * k);
+	add_hit(u, act, 0, x, y, w, h);
+};
+
+fn draw_find(u: *ui, cv: *canvas, th: *theme::theme, idle_ms: u64) void = {
+	if (u.find_k <= 0.001f32) {
+		return;
+	};
+	const s = cv.scale;
+	const ren = cv.ren;
+	const k = anim::ease_out(u.find_k);
+	let w = 470.0f32 * s;
+	if (u.find_replace) {
+		w = 560.0f32 * s;
+	};
+	if (w > u.ed_w - 24.0f32 * s) {
+		w = u.ed_w - 24.0f32 * s;
+	};
+	const rh = 46.0f32 * s;
+	let h = rh;
+	if (u.find_replace) {
+		h += 40.0f32 * s;
+	};
+	const x = u.ed_x + u.ed_w - w - 14.0f32 * s;
+	const y = u.ed_y + 10.0f32 * s - (1.0f32 - k) * 14.0f32 * s;
+	rrect(u, ren, x + 2.0f32 * s, y + 5.0f32 * s, w, h, 12.0f32 * s, theme::rgb { r = 0, g = 0, b = 0 }, 0.28f32 * k);
+	rrect(u, ren, x - 1.0f32 * s, y - 1.0f32 * s, w + 2.0f32 * s, h + 2.0f32 * s, 13.0f32 * s, th.accent, 0.4f32 * k);
+	rrect(u, ren, x, y, w, h, 12.0f32 * s, panel_color(th, 0.10f32), 0.98f32 * k);
+	add_hit(u, action::NONE, 0, x, y, w, h);
+
+	const bsz = 30.0f32 * s;
+	const gap = 4.0f32 * s;
+	const by = y + (rh - bsz) / 2.0f32;
+	let bx = x + w - 10.0f32 * s - bsz;
+	find_button(u, cv, th, action::FIND_CLOSE, bx, by, bsz, k);
+	bx -= bsz + gap;
+	find_button(u, cv, th, action::FIND_NEXT, bx, by, bsz, k);
+	bx -= bsz + gap;
+	find_button(u, cv, th, action::FIND_PREV, bx, by, bsz, k);
+
+	// Match counter.
+	let ccol = mix(th.fg, th.bg, 0.35f32);
+	const counter_buf = if (len(u.find_text) == 0) strings::dup("")! else if (u.find_total == 0)
+		strings::dup("No results")! else fmt::asprintf("{}/{}", u.find_index, u.find_total)!;
+	defer free(counter_buf);
+	const counter: str = counter_buf;
+	if (len(u.find_text) > 0 && u.find_total == 0) {
+		ccol = theme::rgb { r = 243, g = 139, b = 168 };
+	};
+	const cw2 = text_w(u, cv, counter);
+	const cx2 = bx - 10.0f32 * s - cw2;
+	draw_text(u, cv, counter, cx2, y + (rh - cv.lh) / 2.0f32, ccol, k);
+
+	// Toggle for the replace row: a small triangle at the left edge.
+	const tgx = x + 8.0f32 * s;
+	const tgsz = 22.0f32 * s;
+	const tghk = hover_k(u, action::FIND_TOGGLE, over(u, tgx, y + (rh - tgsz) / 2.0f32, tgsz, tgsz));
+	rrect(u, ren, tgx, y + (rh - tgsz) / 2.0f32, tgsz, tgsz, 6.0f32 * s, th.accent, 0.20f32 * tghk * k);
+	tri(u, ren, tgx + tgsz / 2.0f32, y + rh / 2.0f32, 9.0f32 * s, u.find_replace, th.fg, 0.8f32 * k);
+	add_hit(u, action::FIND_TOGGLE, 0, tgx, y + (rh - tgsz) / 2.0f32, tgsz, tgsz);
+
+	// Find field.
+	const fx = tgx + tgsz + 6.0f32 * s;
+	const fy = y + 6.0f32 * s;
+	const fw = cx2 - 10.0f32 * s - fx;
+	const fh = rh - 12.0f32 * s;
+	draw_field(u, cv, th, u.find_text, "Find", fx, fy, fw, fh, !(u.focus_repl && u.find_replace),
+		action::FOCUS_FIND, k, idle_ms);
+
+	// Replace row.
+	if (u.find_replace) {
+		const ry = y + rh - 2.0f32 * s;
+		const all_w = text_w(u, cv, "All") + 28.0f32 * s;
+		const one_w = text_w(u, cv, "Replace") + 28.0f32 * s;
+		const all_x = x + w - 10.0f32 * s - all_w;
+		const one_x = all_x - gap - one_w;
+		draw_field(u, cv, th, u.repl_text, "Replace", fx, ry, one_x - 8.0f32 * s - fx, fh,
+			u.focus_repl, action::FOCUS_REPLACE, k, idle_ms);
+		text_button(u, cv, th, "Replace", action::REPLACE_ONE, one_x, ry, one_w, fh, k);
+		text_button(u, cv, th, "All", action::REPLACE_ALL, all_x, ry, all_w, fh, k);
+	};
+};
+
+// Draws all panels over the editor.
+fn ui_draw(
+	u: *ui,
+	cv: *canvas,
+	th: *theme::theme,
+	mascot: nullable *opaque,
+	aspect: f32,
+	idle_ms: u64,
+) bool = {
+	draw_sidebar(u, cv, th);
+	draw_toolbar(u, cv, th);
+	draw_tabs(u, cv, th);
+	draw_status(u, cv, th);
+	draw_find(u, cv, th, idle_ms);
+	draw_menu(u, cv, th);
+	draw_toast(u, cv, th);
+	draw_prompt(u, cv, th, idle_ms);
+	draw_about(u, cv, th, mascot, aspect);
+	return u.busy;
+};
