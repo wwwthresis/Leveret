@@ -1003,3 +1003,255 @@ fn draw_menu(u: *ui, cv: *canvas, th: *theme::theme) void = {
 };
 
 // Tab bar above the editor.
+fn draw_tabs(u: *ui, cv: *canvas, th: *theme::theme) void = {
+	const s = cv.scale;
+	const ren = cv.ren;
+	const x0 = u.sb_cur;
+	const y0 = TOOLBAR_H * s;
+	const h = TAB_H * s;
+	const n = len(u.tab_paths);
+	if (n == 0) {
+		return;
+	};
+	fill(ren, x0, y0, cv.w - x0, h, panel_color(th, 0.04f32), panel_alpha(th));
+	add_hit(u, action::NONE, 0, x0, y0, cv.w - x0, h);
+
+	const plus_w = 34.0f32 * s;
+	const avail = cv.w - x0 - plus_w - 8.0f32 * s;
+	const pad = 14.0f32 * s;
+	const closew = 22.0f32 * s;
+	const max_w = 210.0f32 * s;
+	let widths: []f32 = alloc([0.0f32...], n)!;
+	defer free(widths);
+	let total = 0.0f32;
+	for (let i = 0z; i < n; i += 1) {
+		let w = text_w(u, cv, name_of_file(u.tab_paths[i])) + pad * 2.0f32 + closew;
+		if (w > max_w) {
+			w = max_w;
+		};
+		widths[i] = w;
+		total += w;
+	};
+	if (total > avail) {
+		const f = avail / total;
+		for (let i = 0z; i < n; i += 1) {
+			widths[i] *= f;
+		};
+	};
+	const dim = mix(th.fg, th.bg, 0.45f32);
+	let x = x0 + 6.0f32 * s;
+	const ty0 = y0 + (h - cv.lh) / 2.0f32;
+	for (let i = 0z; i < n; i += 1) {
+		const w = widths[i];
+		const top = y0 + 5.0f32 * s;
+		const th_h = h - 5.0f32 * s;
+		const active = i == u.tab_active;
+		const hov = over(u, x, top, w, th_h);
+		if (active) {
+			rrect(u, ren, x, top, w - 2.0f32 * s, th_h + 8.0f32 * s, 8.0f32 * s, panel_color(th, 0.12f32), 0.97f32);
+			fill(ren, x + 8.0f32 * s, y0 + h - 2.0f32 * s, w - 18.0f32 * s, 2.0f32 * s, th.accent, 1.0f32);
+		} else if (hov) {
+			rrect(u, ren, x, top, w - 2.0f32 * s, th_h, 8.0f32 * s, panel_color(th, 0.08f32), 0.8f32);
+		};
+		add_hit(u, action::TAB_SELECT, i, x, top, w - 2.0f32 * s, th_h);
+
+		// Name, truncated to fit before the close button.
+		let name = strings::dup(name_of_file(u.tab_paths[i]))!;
+		defer free(name);
+		const room = w - pad - closew - 4.0f32 * s;
+		for (text_w(u, cv, name) > room && len(name) > 1) {
+			let cut = len(name) - 1;
+			for (cut > 0 && (strings::toutf8(name)[cut] & 0xC0) == 0x80) {
+				cut -= 1;
+			};
+			const t = strings::dup(strings::sub(name, 0, cut))!;
+			free(name);
+			name = t;
+		};
+		const col = if (active) th.fg else dim;
+		draw_text(u, cv, name, x + pad, ty0, col, 1.0f32);
+
+		// Close button; an unsaved dot is shown instead of the cross until hovered.
+		const cx = x + w - closew - 4.0f32 * s;
+		const cy = y0 + h / 2.0f32 + 1.0f32 * s;
+		const chov = over(u, cx, top, closew + 4.0f32 * s, th_h);
+		if (chov) {
+			rrect(u, ren, cx, cy - 9.0f32 * s, closew, 18.0f32 * s, 6.0f32 * s, th.accent, 0.28f32);
+		};
+		if (u.tab_mod[i] && !hov && !chov) {
+			rrect(u, ren, cx + closew / 2.0f32 - 3.5f32 * s, cy - 3.5f32 * s, 7.0f32 * s, 7.0f32 * s, 3.5f32 * s, th.accent, 1.0f32);
+		} else if (hov || chov || active) {
+			const cw2 = text_w(u, cv, "×");
+			draw_text(u, cv, "×", cx + (closew - cw2) / 2.0f32, ty0, if (chov) th.fg else dim, 1.0f32);
+		};
+		add_hit(u, action::TAB_CLOSE, i, cx, top, closew + 4.0f32 * s, th_h);
+		x += w;
+	};
+	// New tab button.
+	const bx = x + 4.0f32 * s;
+	const bhov = over(u, bx, y0 + 5.0f32 * s, plus_w, h - 8.0f32 * s);
+	if (bhov) {
+		rrect(u, ren, bx, y0 + 5.0f32 * s, plus_w, h - 10.0f32 * s, 8.0f32 * s, th.accent, 0.25f32);
+	};
+	const pw = text_w(u, cv, "+");
+	draw_text(u, cv, "+", bx + (plus_w - pw) / 2.0f32, ty0, if (bhov) th.fg else dim, 1.0f32);
+	add_hit(u, action::TAB_NEW, 0, bx, y0 + 5.0f32 * s, plus_w, h - 10.0f32 * s);
+};
+
+fn draw_toast(u: *ui, cv: *canvas, th: *theme::theme) void = {
+	if (u.toast_t <= 0.0f32 || len(u.toast) == 0) {
+		return;
+	};
+	const s = cv.scale;
+	const a = anim::smooth(u.toast_t / 0.4f32) * anim::smooth((2.8f32 - u.toast_t) / 0.15f32);
+	const tw = text_w(u, cv, u.toast);
+	const w = tw + 36.0f32 * s;
+	const h = cv.lh + 16.0f32 * s;
+	const x = (cv.w - w) / 2.0f32;
+	const y = cv.h - STATUS_H * s - h - 18.0f32 * s - (1.0f32 - a) * 8.0f32 * s;
+	rrect(u, cv.ren, x, y, w, h, 12.0f32 * s, theme::rgb { r = 0, g = 0, b = 0 }, 0.25f32 * a);
+	rrect(u, cv.ren, x, y - 2.0f32 * s, w, h, 12.0f32 * s, panel_color(th, 0.14f32), 0.97f32 * a);
+	draw_text(u, cv, u.toast, x + 18.0f32 * s, y - 2.0f32 * s + 8.0f32 * s, th.fg, a);
+};
+
+fn dim_window(cv: *canvas, a: f32) void = {
+	fill(cv.ren, 0.0, 0.0, cv.w, cv.h, theme::rgb { r = 0, g = 0, b = 0 }, a);
+};
+
+fn draw_prompt(u: *ui, cv: *canvas, th: *theme::theme, idle_ms: u64) void = {
+	if (!u.prompt) {
+		return;
+	};
+	const s = cv.scale;
+	const ren = cv.ren;
+	const k = anim::ease_out(u.prompt_k);
+	dim_window(cv, 0.38f32 * k);
+	// Click on the dimming cancels input, click on the window itself does nothing.
+	add_hit(u, action::PROMPT_CANCEL, 0, 0.0, 0.0, cv.w, cv.h);
+
+	let bw = 580.0f32 * s;
+	if (bw > cv.w - 40.0f32 * s) {
+		bw = cv.w - 40.0f32 * s;
+	};
+	const bh = 70.0f32 * s + cv.lh * 3.4f32;
+	const bx = (cv.w - bw) / 2.0f32;
+	const by = cv.h * 0.28f32 + (1.0f32 - k) * 16.0f32 * s;
+	add_hit(u, action::NONE, 0, bx, by, bw, bh);
+	rrect(u, ren, bx + 3.0f32 * s, by + 6.0f32 * s, bw, bh, 14.0f32 * s, theme::rgb { r = 0, g = 0, b = 0 }, 0.3f32 * k);
+	rrect(u, ren, bx - 1.5f32 * s, by - 1.5f32 * s, bw + 3.0f32 * s, bh + 3.0f32 * s, 15.0f32 * s, th.accent, 0.45f32 * k);
+	rrect(u, ren, bx, by, bw, bh, 14.0f32 * s, panel_color(th, 0.08f32), k);
+	draw_text(u, cv, u.prompt_title, bx + 22.0f32 * s, by + 14.0f32 * s, th.accent, k);
+
+	const fx = bx + 20.0f32 * s;
+	const fy = by + 50.0f32 * s;
+	const fw = bw - 40.0f32 * s;
+	const fh = 38.0f32 * s;
+	rrect(u, ren, fx, fy, fw, fh, 9.0f32 * s, mix(th.bg, th.fg, 0.14f32), k);
+
+	const clip = irect { x = (fx + 8.0f32 * s): int, y = fy: int, w = (fw - 16.0f32 * s): int, h = fh: int };
+	sdl_set_render_clip_rect(ren, &clip);
+	const content = ui_prompt_str(u);
+	const tw = text_w(u, cv, content);
+	let shift = 0.0f32;
+	const room = fw - 28.0f32 * s;
+	if (tw > room) {
+		shift = tw - room;
+	};
+	const tx = fx + 12.0f32 * s - shift;
+	const ty = fy + (fh - cv.lh) / 2.0f32;
+	draw_text(u, cv, content, tx, ty, th.fg, k);
+	const bl = anim::blink_at(idle_ms);
+	fill(ren, tx + tw + 1.0f32, ty + 2.0f32 * s, 2.0f32 * s, cv.lh - 4.0f32 * s, th.accent, bl.alpha * k);
+	sdl_set_render_clip_rect(ren, null);
+
+	const dim = mix(th.fg, th.bg, 0.4f32);
+	draw_text(u, cv, u.prompt_hint, bx + 22.0f32 * s, fy + fh + 10.0f32 * s, dim, k);
+	draw_text(u, cv, "Enter — confirm   Esc — cancel", bx + 22.0f32 * s, fy + fh + 10.0f32 * s + cv.lh * 1.25f32, dim, k);
+};
+
+fn draw_about(u: *ui, cv: *canvas, th: *theme::theme, mascot: nullable *opaque, aspect: f32) void = {
+	if (u.about_k <= 0.001f32) {
+		return;
+	};
+	const s = cv.scale;
+	const ren = cv.ren;
+	const k = anim::ease_out(u.about_k);
+	dim_window(cv, 0.45f32 * k);
+	if (u.about) {
+		add_hit(u, action::CLOSE_ABOUT, 0, 0.0, 0.0, cv.w, cv.h);
+	};
+
+	let bw = 800.0f32 * s;
+	if (bw > cv.w - 40.0f32 * s) {
+		bw = cv.w - 40.0f32 * s;
+	};
+	const step = cv.lh * 1.35f32;
+	const mw = 150.0f32 * s;
+	let top_block = 34.0f32 * s + step * 5.5f32 + cv.lh + 12.0f32 * s;
+	if (top_block < 24.0f32 * s + mw * aspect + 12.0f32 * s) {
+		top_block = 24.0f32 * s + mw * aspect + 12.0f32 * s;
+	};
+	const bh = top_block + step * 0.85f32 * 8.0f32 + cv.lh * 2.2f32;
+	const bx = (cv.w - bw) / 2.0f32;
+	const by = (cv.h - bh) / 2.0f32 + (1.0f32 - k) * 20.0f32 * s;
+	rrect(u, ren, bx + 3.0f32 * s, by + 7.0f32 * s, bw, bh, 18.0f32 * s, theme::rgb { r = 0, g = 0, b = 0 }, 0.3f32 * k);
+	rrect(u, ren, bx - 1.5f32 * s, by - 1.5f32 * s, bw + 3.0f32 * s, bh + 3.0f32 * s, 19.0f32 * s, th.accent, 0.45f32 * k);
+	rrect(u, ren, bx, by, bw, bh, 18.0f32 * s, panel_color(th, 0.08f32), k);
+
+	// Mascot on the left, in the accent color.
+	match (mascot) {
+	case let t: *opaque =>
+		sdl_set_texture_color_mod(t, th.accent.r, th.accent.g, th.accent.b);
+		sdl_set_texture_alpha_mod(t, (0.9f32 * k * 255.0f32): u8);
+		const dst = frect { x = bx + 26.0f32 * s, y = by + 24.0f32 * s, w = mw, h = mw * aspect };
+		sdl_render_texture(ren, t, null, &dst);
+	case null => void;
+	};
+
+	const tx = bx + 26.0f32 * s + mw + 22.0f32 * s;
+	let y = by + 34.0f32 * s;
+	const dim = mix(th.fg, th.bg, 0.4f32);
+	const title = fmt::asprintf("Leveret {}", VERSION)!;
+	defer free(title);
+	draw_text(u, cv, title, tx, y, th.accent, k);
+	y += step * 1.2f32;
+	draw_text(u, cv, "A cozy code editor", tx, y, th.fg, k);
+	y += step;
+	draw_text(u, cv, "for everyday coding", tx, y, th.fg, k);
+	y += step * 1.3f32;
+	draw_text(u, cv, "Written in Hare 0.26", tx, y, dim, k);
+	y += step;
+	draw_text(u, cv, "SDL3 · SDL3_ttf", tx, y, dim, k);
+
+	y = by + top_block;
+	fill(ren, bx + 26.0f32 * s, y - 8.0f32 * s, bw - 52.0f32 * s, 1.0f32, th.fg, 0.15f32 * k);
+	const keys: [_]str = [
+		"Ctrl+N", "new file",
+		"Ctrl+O", "open",
+		"Ctrl+S", "save",
+		"Ctrl+Shift+S", "save as",
+		"Ctrl+B", "project panel",
+		"F2", "rename",
+		"Ctrl+F", "find",
+		"Ctrl+H", "replace",
+		"Ctrl+G", "go to line",
+		"Ctrl+/", "comment",
+		"Ctrl+D", "duplicate",
+		"Alt+Up/Down", "move line",
+		"Ctrl+T / W", "new / close tab",
+		"Ctrl+Tab", "next tab",
+		"Ctrl+= / -", "text zoom",
+		"Ctrl+Z / Y", "undo, redo",
+	];
+	for (let i = 0z; i < 16; i += 1) {
+		const col = i / 8;
+		const row = i % 8;
+		const cx = bx + 26.0f32 * s + (col: f32) * 380.0f32 * s;
+		const cy = y + (row: f32) * step * 0.85f32;
+		draw_text(u, cv, keys[i * 2], cx, cy, th.accent, 0.95f32 * k);
+		draw_text(u, cv, keys[i * 2 + 1], cx + 178.0f32 * s, cy, th.fg, 0.9f32 * k);
+	};
+	const bye = "Esc or click to close";
+	const bwid = text_w(u, cv, bye);
+	draw_text(u, cv, bye, bx + (bw - bwid) / 2.0f32, by + bh - cv.lh - 12.0f32 * s, dim, k);
+};
