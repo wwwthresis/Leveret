@@ -1,6 +1,15 @@
+use buffer;
 use editor;
 use fmt;
+use fs;
 use os;
+use bytes;
+use paths;
+use search;
+use theme;
+use syntax;
+use tree;
+use strconv;
 use strings;
 use types::c;
 
@@ -15,8 +24,8 @@ fn cstr(s: str) []u8 = {
 // Window title: file name, unsaved-changes marker and a warning when trying to close the window
 // with unsaved changes.
 fn set_title(win: *opaque, path: str, modified: bool, warn: bool) void = {
-	let name = path;
-	if (name == "") {
+	let name = paths::basename(path);
+	if (path == "") {
 		name = "[untitled]";
 	};
 	let mark = "";
@@ -93,6 +102,112 @@ fn apply_key(ed: *editor::editor, key: u32, shift: bool, page: size) bool = {
 		return false;
 	};
 	return true;
+};
+
+fn open_font(path: str, pt: f32) nullable *opaque = {
+	const p = cstr(path);
+	defer free(p);
+	return ttf_open_font(&p[0]: *const c::char, pt);
+};
+
+def FONT_PT: f32 = 22.0;
+def ZOOM_STEP: f32 = 2.0;
+def ZOOM_MIN: f32 = 10.0;
+def ZOOM_MAX: f32 = 64.0;
+
+// One open tab. Path is full or "" (untitled), owned.
+type doc = struct {
+	ed: editor::editor,
+	path: str,
+};
+
+// Hare has no closures, so action handlers receive *app.
+type app = struct {
+	docs: []doc,
+	active: size,
+	// Tab whose close was already requested once with unsaved changes (or len(docs)).
+	close_armed: size,
+	// Project root or "".
+	root: str,
+	// What the dialog is about (rename): the source path. Owned by app.
+	target: str,
+	th: theme::theme,
+	v: view,
+	u: ui,
+	win: *opaque,
+	ren: *opaque,
+	font: *opaque,
+	// Editor text font (zoomable); the interface keeps `font`.
+	efont: *opaque,
+	ed_pt: f32,
+	fontpath: str,
+	scale: f32,
+	running: bool,
+	quit_armed: bool,
+	last_input: u64,
+	// Editor canvas of the last frame (for mouse hit-testing).
+	ecv: canvas,
+	dragging_text: bool,
+	cursors: [12]nullable *opaque,
+	cursor_kind: u32,
+	// What the match counter was computed for.
+	fs_serial: u64,
+	fs_cur: size,
+	fs_anchor: size,
+	fs_sig: size,
+};
+
+fn set_str(dst: *str, value: str) void = {
+	if (len(*dst) > 0) {
+		free(*dst);
+	};
+	*dst = strings::dup(value)!;
+};
+
+fn set_path(a: *app, p: str) void = {
+	set_str(&cur(a).path, p);
+	a.u.file_path = cur(a).path;
+	view_set_lang(&a.v, cur(a).path);
+};
+
+fn say(a: *app, msg: str) void = ui_toast(&a.u, msg);
+
+fn say_error(a: *app, what: str, err: fs::error) void = {
+	const m = fmt::asprintf("{}: {}", what, fs::strerror(err))!;
+	defer free(m);
+	say(a, m);
+};
+
+// Sets the editor text size (logical points) and keeps the scroll position stable.
+fn zoom_to(a: *app, pt: f32) void = {
+	let p = pt;
+	if (p < ZOOM_MIN) {
+		p = ZOOM_MIN;
+	};
+	if (p > ZOOM_MAX) {
+		p = ZOOM_MAX;
+	};
+	if (p == a.ed_pt) {
+		return;
+	};
+	match (open_font(a.fontpath, p * a.scale)) {
+	case let nf: *opaque =>
+		const old = ttf_get_font_line_skip(a.efont): f32;
+		ttf_close_font(a.efont);
+		a.efont = nf;
+		a.ed_pt = p;
+		const k = (ttf_get_font_line_skip(nf): f32) / old;
+		a.v.scroll_y *= k;
+		a.v.target_y *= k;
+		a.v.scroll_x *= k;
+		a.v.target_x *= k;
+		view_invalidate(&a.v);
+		const msg = fmt::asprintf("Text size {}%", ((p / FONT_PT * 100.0f32 + 0.5f32): int))!;
+		defer free(msg);
+		say(a, msg);
+	case null =>
+		say(a, "Could not change the text size");
+	};
 };
 
 export fn main() void = {
