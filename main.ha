@@ -210,6 +210,158 @@ fn zoom_to(a: *app, pt: f32) void = {
 	};
 };
 
+fn zoom_by(a: *app, d: f32) void = zoom_to(a, a.ed_pt + d);
+
+fn cur(a: *app) *doc = &a.docs[a.active];
+
+fn any_modified(a: *app) bool = {
+	for (let i = 0z; i < len(a.docs); i += 1) {
+		if (a.docs[i].ed.modified) {
+			return true;
+		};
+	};
+	return false;
+};
+
+// Index of the tab with this path, or len(docs).
+fn find_doc(a: *app, path: str) size = {
+	for (let i = 0z; i < len(a.docs); i += 1) {
+		if (a.docs[i].path == path) {
+			return i;
+		};
+	};
+	return len(a.docs);
+};
+
+// Makes tab i the current one.
+fn switch_tab(a: *app, i: size) void = {
+	if (i >= len(a.docs)) {
+		return;
+	};
+	a.active = i;
+	a.close_armed = len(a.docs);
+	a.quit_armed = false;
+	view_reset(&a.v);
+	a.u.file_path = cur(a).path;
+	view_set_lang(&a.v, cur(a).path);
+	if (len(cur(a).path) > 0) {
+		ui_select(&a.u, cur(a).path);
+	};
+};
+
+// Opens a document in a new tab.
+fn open_doc(a: *app, e: editor::editor, path: str) void = {
+	const d = cur(a);
+	if (len(d.path) == 0 && !d.ed.modified && d.ed.buf.length == 0) {
+		editor::finish(&d.ed);
+		d.ed = e;
+		set_path(a, path);
+		view_reset(&a.v);
+		a.quit_armed = false;
+		return;
+	};
+	append(a.docs, doc { ed = e, path = strings::dup(path)! })!;
+	switch_tab(a, len(a.docs) - 1);
+};
+
+fn new_tab(a: *app) void = {
+	append(a.docs, doc { ed = editor::new(buffer::new()), path = "" })!;
+	switch_tab(a, len(a.docs) - 1);
+};
+
+// Closes tab i.
+fn close_tab(a: *app, i: size) void = {
+	if (i >= len(a.docs)) {
+		return;
+	};
+	if (a.docs[i].ed.modified && a.close_armed != i) {
+		a.close_armed = i;
+		say(a, "Unsaved changes: close again to discard them");
+		return;
+	};
+	editor::finish(&a.docs[i].ed);
+	if (len(a.docs[i].path) > 0) {
+		free(a.docs[i].path);
+	};
+	delete(a.docs[i]);
+	if (len(a.docs) == 0) {
+		append(a.docs, doc { ed = editor::new(buffer::new()), path = "" })!;
+	};
+	if (a.active > i || a.active >= len(a.docs)) {
+		a.active -= 1;
+	};
+	switch_tab(a, a.active);
+};
+
+fn next_tab(a: *app, step_back: bool) void = {
+	const n = len(a.docs);
+	if (n < 2) {
+		return;
+	};
+	if (step_back) {
+		switch_tab(a, (a.active + n - 1) % n);
+	} else {
+		switch_tab(a, (a.active + 1) % n);
+	};
+};
+
+// Updates tab paths after a rename of from -> to (a file, or a folder containing files).
+fn retarget_paths(a: *app, from: str, to: str) void = {
+	for (let i = 0z; i < len(a.docs); i += 1) {
+		const p = a.docs[i].path;
+		if (p == from) {
+			free(p);
+			a.docs[i].path = strings::dup(to)!;
+		} else if (strings::hasprefix(p, from) && strings::hasprefix(strings::trimprefix(p, from), "/")) {
+			const moved = strings::concat(to, strings::trimprefix(p, from))!;
+			free(p);
+			a.docs[i].path = moved;
+		};
+	};
+	a.u.file_path = cur(a).path;
+	view_set_lang(&a.v, cur(a).path);
+};
+
+// Opens a file in a tab (switching to it if it is already open).
+fn load_document(a: *app, path: str) bool = {
+	const existing = find_doc(a, path);
+	if (existing < len(a.docs)) {
+		switch_tab(a, existing);
+		return true;
+	};
+	match (open_editor(path)) {
+	case let e: editor::editor =>
+		open_doc(a, e, path);
+		ui_select(&a.u, path);
+		return true;
+	case void =>
+		say(a, "Could not open the file");
+		return false;
+	};
+};
+
+fn open_project(a: *app, dir: str) void = {
+	set_str(&a.root, dir);
+	ui_set_project(&a.u, a.root);
+	const m = fmt::asprintf("Project: {}", paths::basename(dir))!;
+	defer free(m);
+	say(a, m);
+};
+
+// Expands all folders in the tree from the root to dir so the new item is visible.
+fn reveal(a: *app, dir: str) void = {
+	if (!a.u.has_tree || !strings::hasprefix(dir, a.root)) {
+		return;
+	};
+	let cur = dir;
+	for (len(cur) > len(a.root) && cur != "/" && cur != ".") {
+		tree::expand(&a.u.tr, cur);
+		cur = paths::dirname(cur);
+	};
+};
+
+// Folder where the new item is created: the selected folder, the selected file's folder, the root
+// or cwd (string is allocated).
 export fn main() void = {
 	if (len(os::args) < 2) {
 		fmt::fatal("usage: leveret <font.ttf> [file]");
