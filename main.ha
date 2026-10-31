@@ -633,6 +633,86 @@ fn tree_click(a: *app) void = {
 	};
 };
 
+fn run_action(a: *app, act: action) void = {
+	switch (act) {
+	case action::SIDEBAR =>
+		a.u.sb_open = !a.u.sb_open;
+	case action::NEW_FILE =>
+		prompt_new_file(a);
+	case action::GOTO_LINE =>
+		ui_open_prompt(&a.u, action::GOTO_LINE, "Go to line",
+			"Line number", "");
+	case action::OPEN_FILE =>
+		ui_open_prompt(&a.u, action::OPEN_FILE, "Open file",
+			"Name or path; a missing file opens empty", "");
+	case action::SAVE =>
+		do_save(a);
+	case action::SAVE_AS =>
+		prompt_save_as(a);
+	case action::RENAME =>
+		prompt_rename(a);
+	case action::OPEN_PROJECT =>
+		let init = "~/";
+		if (len(a.root) > 0) {
+			init = a.root;
+		};
+		ui_open_prompt(&a.u, action::OPEN_PROJECT, "Open project folder",
+			"Folder path", init);
+	case action::NEW_PROJECT =>
+		ui_open_prompt(&a.u, action::NEW_PROJECT, "New project",
+			"Path of the new folder; it will be created", "~/");
+	case action::NEW_FOLDER =>
+		prompt_new_folder(a);
+	case action::REFRESH =>
+		ui_refresh(&a.u);
+		say(a, "Tree refreshed");
+	case action::UNDO =>
+		editor::undo(&cur(a).ed);
+	case action::REDO =>
+		editor::redo(&cur(a).ed);
+	case action::OPACITY =>
+		cycle_opacity(a);
+	case action::ABOUT =>
+		a.u.about = true;
+	case action::CLOSE_ABOUT =>
+		a.u.about = false;
+	case action::PROMPT_CANCEL =>
+		ui_close_prompt(&a.u);
+	case action::TREE_ROW =>
+		tree_click(a);
+	case action::TAB_SELECT =>
+		switch_tab(a, a.u.picked);
+	case action::TAB_CLOSE =>
+		close_tab(a, a.u.picked);
+	case action::FOCUS_FIND =>
+		a.u.focus_repl = false;
+	case action::FOCUS_REPLACE =>
+		a.u.focus_repl = true;
+	case action::REPLACE_ONE =>
+		replace_one(a);
+	case action::REPLACE_ALL =>
+		replace_all(a);
+	case action::FIND_TOGGLE =>
+		a.u.find_replace = !a.u.find_replace;
+		if (!a.u.find_replace) {
+			a.u.focus_repl = false;
+		};
+	case action::TAB_NEW =>
+		new_tab(a);
+	case action::TAB_CLOSE_ACTIVE =>
+		close_tab(a, a.active);
+	case action::FIND =>
+		open_find(a);
+	case action::FIND_NEXT =>
+		find_go(a, true, false);
+	case action::FIND_PREV =>
+		find_go(a, false, false);
+	case action::FIND_CLOSE =>
+		ui_close_find(&a.u);
+	case => void;
+	};
+};
+
 export fn main() void = {
 	if (len(os::args) < 2) {
 		fmt::fatal("usage: leveret <font.ttf> [file]");
