@@ -362,6 +362,277 @@ fn reveal(a: *app, dir: str) void = {
 
 // Folder where the new item is created: the selected folder, the selected file's folder, the root
 // or cwd (string is allocated).
+fn base_dir(a: *app) str = {
+	if (len(a.u.sel_path) > 0) {
+		match (os::stat(a.u.sel_path)) {
+		case let st: fs::filestat =>
+			if (fs::isdir(st.mode)) {
+				return strings::dup(a.u.sel_path)!;
+			};
+			return strings::dup(paths::dirname(a.u.sel_path))!;
+		case fs::error => void;
+		};
+	};
+	if (len(a.root) > 0) {
+		return strings::dup(a.root)!;
+	};
+	return strings::dup(os::getcwd())!;
+};
+
+// Path to show in the dialog: relative to the project root if inside it (string is allocated).
+fn rel_path(root: str, full: str) str = {
+	if (len(root) > 0) {
+		if (full == root) {
+			return strings::dup("")!;
+		};
+		const pre = strings::concat(root, "/")!;
+		defer free(pre);
+		if (strings::hasprefix(full, pre)) {
+			return strings::dup(strings::trimprefix(full, pre))!;
+		};
+	};
+	return strings::dup(full)!;
+};
+
+fn prompt_new_file(a: *app) void = {
+	const d = base_dir(a);
+	defer free(d);
+	const r = rel_path(a.root, d);
+	defer free(r);
+	let init = r;
+	let joined = "";
+	if (len(r) > 0) {
+		joined = strings::concat(r, "/")!;
+		init = joined;
+	};
+	ui_open_prompt(&a.u, action::NEW_FILE, "New file",
+		"Name or path; folders are created for you", init);
+	if (len(joined) > 0) {
+		free(joined);
+	};
+};
+
+fn prompt_new_folder(a: *app) void = {
+	const d = base_dir(a);
+	defer free(d);
+	const r = rel_path(a.root, d);
+	defer free(r);
+	let init = r;
+	let joined = "";
+	if (len(r) > 0) {
+		joined = strings::concat(r, "/")!;
+		init = joined;
+	};
+	ui_open_prompt(&a.u, action::NEW_FOLDER, "New folder", "Folder name", init);
+	if (len(joined) > 0) {
+		free(joined);
+	};
+};
+
+fn prompt_rename(a: *app) void = {
+	let src = a.u.sel_path;
+	if (len(src) == 0) {
+		src = cur(a).path;
+	};
+	if (len(src) == 0) {
+		say(a, "Nothing to rename");
+		return;
+	};
+	set_str(&a.target, src);
+	const r = rel_path(a.root, a.target);
+	defer free(r);
+	ui_open_prompt(&a.u, action::RENAME, "Rename", "New name or path", r);
+};
+
+fn prompt_save_as(a: *app) void = {
+	const r = rel_path(a.root, cur(a).path);
+	defer free(r);
+	ui_open_prompt(&a.u, action::SAVE_AS, "Save as", "File name or path", r);
+};
+
+fn do_save(a: *app) void = {
+	if (len(cur(a).path) == 0) {
+		prompt_save_as(a);
+		return;
+	};
+	if (save(&cur(a).ed, cur(a).path)) {
+		ui_refresh(&a.u);
+		say(a, "Saved");
+	} else {
+		say(a, "Could not save the file");
+	};
+};
+
+fn parent_of(full: str) str = paths::dirname(full);
+
+// Creates the folders for file full and an empty file.
+fn create_empty_file(a: *app, full: str) bool = {
+	match (os::mkdirs(parent_of(full), 0o755: fs::mode)) {
+	case void => void;
+	case let e: fs::error =>
+		say_error(a, "Could not create the folder", e);
+		return false;
+	};
+	return write_file(full, []);
+};
+
+// Dialog confirmation (Enter).
+fn confirm_prompt(a: *app) void = {
+	const kind = a.u.prompt_kind;
+	const raw = strings::dup(strings::trim(ui_prompt_str(&a.u)))!;
+	defer free(raw);
+	ui_close_prompt(&a.u);
+	if (len(raw) == 0) {
+		return;
+	};
+	const full = paths::resolve(a.root, raw);
+	defer free(full);
+	const name = paths::basename(full);
+
+	switch (kind) {
+	case action::GOTO_LINE =>
+		match (strconv::stoz(raw)) {
+		case let n: size =>
+			editor::goto_line(&cur(a).ed, n);
+		case =>
+			say(a, "Not a line number");
+		};
+	case action::NEW_FILE =>
+		if (os::exists(full)) {
+			say(a, "That file already exists");
+			return;
+		};
+		if (!create_empty_file(a, full)) {
+			return;
+		};
+		if (len(a.root) == 0) {
+			open_project(a, parent_of(full));
+		} else {
+			reveal(a, parent_of(full));
+			ui_refresh(&a.u);
+		};
+		load_document(a, full);
+		const m = fmt::asprintf("Created {}", name)!;
+		defer free(m);
+		say(a, m);
+	case action::OPEN_FILE =>
+		match (os::stat(full)) {
+		case let st: fs::filestat =>
+			if (fs::isdir(st.mode)) {
+				open_project(a, full);
+			} else {
+				load_document(a, full);
+			};
+		case fs::error =>
+			// No such file: open an empty one, it will reach the disk on save.
+			open_doc(a, editor::new(buffer::new()), full);
+			const m = fmt::asprintf("New file {} (created on save)", name)!;
+			defer free(m);
+			say(a, m);
+		};
+	case action::SAVE_AS =>
+		if (os::exists(full) && full != cur(a).path) {
+			say(a, "That file already exists");
+			return;
+		};
+		match (os::mkdirs(parent_of(full), 0o755: fs::mode)) {
+		case void => void;
+		case let e: fs::error =>
+			say_error(a, "Could not create the folder", e);
+			return;
+		};
+		set_path(a, full);
+		do_save(a);
+		reveal(a, parent_of(full));
+		ui_refresh(&a.u);
+	case action::RENAME =>
+		if (full == a.target) {
+			return;
+		};
+		if (os::exists(full)) {
+			say(a, "That name is already taken");
+			return;
+		};
+		match (os::mkdirs(parent_of(full), 0o755: fs::mode)) {
+		case void => void;
+		case let e: fs::error =>
+			say_error(a, "Could not create the folder", e);
+			return;
+		};
+		match (os::rename(a.target, full)) {
+		case void => void;
+		case let e: fs::error =>
+			say_error(a, "Could not rename", e);
+			return;
+		};
+		retarget_paths(a, a.target, full);
+		ui_select(&a.u, full);
+		ui_refresh(&a.u);
+		say(a, "Renamed");
+	case action::NEW_FOLDER =>
+		match (os::mkdirs(full, 0o755: fs::mode)) {
+		case void => void;
+		case let e: fs::error =>
+			say_error(a, "Could not create the folder", e);
+			return;
+		};
+		reveal(a, full);
+		ui_refresh(&a.u);
+		ui_select(&a.u, full);
+		say(a, "Folder created");
+	case action::NEW_PROJECT =>
+		match (os::mkdirs(full, 0o755: fs::mode)) {
+		case void => void;
+		case let e: fs::error =>
+			say_error(a, "Could not create the project", e);
+			return;
+		};
+		open_project(a, full);
+	case action::OPEN_PROJECT =>
+		match (os::stat(full)) {
+		case let st: fs::filestat =>
+			if (fs::isdir(st.mode)) {
+				open_project(a, full);
+			} else {
+				say(a, "That is not a folder");
+			};
+		case fs::error =>
+			say(a, "That folder does not exist");
+		};
+	case => void;
+	};
+};
+
+def OPACITY_STEPS: [_]u32 = [100, 92, 80, 65, 50];
+
+fn cycle_opacity(a: *app) void = {
+	const cur = (a.th.opacity * 100.0f32 + 0.5f32): u32;
+	let next = OPACITY_STEPS[0];
+	for (let i = 0z; i < len(OPACITY_STEPS); i += 1) {
+		if (OPACITY_STEPS[i] < cur) {
+			next = OPACITY_STEPS[i];
+			break;
+		};
+	};
+	a.th.opacity = (next: f32) / 100.0f32;
+	a.u.opacity_pct = next;
+};
+
+fn tree_click(a: *app) void = {
+	const i = a.u.picked;
+	if (i >= len(a.u.tr.entries)) {
+		return;
+	};
+	const is_dir = a.u.tr.entries[i].is_dir;
+	const p = strings::dup(a.u.tr.entries[i].path)!;
+	defer free(p);
+	if (is_dir) {
+		tree::toggle(&a.u.tr, i);
+	} else if (p != cur(a).path) {
+		load_document(a, p);
+	};
+};
+
 export fn main() void = {
 	if (len(os::args) < 2) {
 		fmt::fatal("usage: leveret <font.ttf> [file]");
