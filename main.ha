@@ -713,6 +713,235 @@ fn run_action(a: *app, act: action) void = {
 	};
 };
 
+// ---- find ----
+
+fn query_sig(q: []u8) size = {
+	let sig = len(q);
+	for (let i = 0z; i < len(q); i += 1) {
+		sig = sig * 31 + (q[i]: size);
+	};
+	return sig;
+};
+
+// Recomputes "n/m" for the find bar.
+fn find_update_counts(a: *app) void = {
+	const q = a.u.find_text;
+	a.fs_serial = cur(a).ed.last.serial;
+	a.fs_cur = cur(a).ed.cur;
+	a.fs_anchor = cur(a).ed.anchor;
+	a.fs_sig = query_sig(q);
+	a.u.find_total = 0;
+	a.u.find_index = 0;
+	if (len(q) == 0) {
+		return;
+	};
+	const hay = buffer::to_bytes(&cur(a).ed.buf);
+	defer free(hay);
+	const nocase = search::ignore_case(q);
+	const (lo, hi) = editor::selection(&cur(a).ed);
+	const (total, before) = search::count(hay, q, lo, nocase);
+	a.u.find_total = total;
+	if (hi - lo == len(q) && search::matches_at(hay, lo, q, nocase)) {
+		a.u.find_index = before + 1;
+	};
+};
+
+// Selects the next (or previous) match, wrapping around the document. from_start: start at the
+// beginning of the selection (while typing the query), otherwise just after (or before) it, so
+// repeated Enter moves on.
+fn find_go(a: *app, forward: bool, from_start: bool) void = {
+	const q = a.u.find_text;
+	if (len(q) == 0) {
+		return;
+	};
+	const hay = buffer::to_bytes(&cur(a).ed.buf);
+	defer free(hay);
+	const nocase = search::ignore_case(q);
+	const (lo, hi) = editor::selection(&cur(a).ed);
+	let found: (size | void) = void;
+	if (forward) {
+		let from = hi;
+		if (from_start) {
+			from = lo;
+		};
+		found = search::find_next(hay, q, from, nocase);
+		if (found is void) {
+			found = search::find_next(hay, q, 0, nocase);
+		};
+	} else {
+		found = search::find_prev(hay, q, lo, nocase);
+		if (found is void) {
+			found = search::find_prev(hay, q, len(hay) + 1, nocase);
+		};
+	};
+	match (found) {
+	case let m: size =>
+		editor::set_selection(&cur(a).ed, m, m + len(q));
+	case void => void;
+	};
+	find_update_counts(a);
+};
+
+fn in_query(a: *app) bool = !(a.u.find_replace && a.u.focus_repl);
+
+// Replaces the selected match (if the selection is one) and moves to the next match.
+fn replace_one(a: *app) void = {
+	const q = a.u.find_text;
+	if (len(q) == 0) {
+		return;
+	};
+	const ed = &cur(a).ed;
+	const (lo, hi) = editor::selection(ed);
+	const hay = buffer::to_bytes(&ed.buf);
+	defer free(hay);
+	if (hi - lo == len(q) && search::matches_at(hay, lo, q, search::ignore_case(q))) {
+		editor::replace_text(ed, lo, hi - lo, a.u.repl_text);
+	};
+	find_go(a, true, false);
+};
+
+// Replaces every match in the document as one undo step.
+fn replace_all(a: *app) void = {
+	const q = a.u.find_text;
+	if (len(q) == 0) {
+		return;
+	};
+	const ed = &cur(a).ed;
+	const hay = buffer::to_bytes(&ed.buf);
+	defer free(hay);
+	const (out, n) = search::replace_all(hay, q, a.u.repl_text, search::ignore_case(q));
+	defer free(out);
+	if (n == 0) {
+		say(a, "No matches");
+		return;
+	};
+	const pos = ed.cur;
+	editor::replace_text(ed, 0, len(hay), out);
+	editor::set_cursor(ed, if (pos > len(out)) len(out) else pos, false);
+	const m = fmt::asprintf("Replaced {} matches", n)!;
+	defer free(m);
+	say(a, m);
+};
+
+fn open_replace(a: *app) void = {
+	open_find(a);
+	a.u.find_replace = true;
+	a.u.focus_repl = len(a.u.find_text) > 0;
+};
+
+fn open_find(a: *app) void = {
+	// Selected single-line text becomes the query.
+	let init: []u8 = [];
+	if (editor::has_selection(&cur(a).ed)) {
+		const sel = editor::selected_text(&cur(a).ed);
+		let one_line = len(sel) > 0 && len(sel) <= 200;
+		for (let i = 0z; i < len(sel); i += 1) {
+			if (sel[i] == 10) {
+				one_line = false;
+			};
+		};
+		if (one_line) {
+			append(init, sel...)!;
+		};
+		free(sel);
+	};
+	ui_open_find(&a.u, init);
+	free(init);
+	find_update_counts(a);
+};
+
+// ---- mouse in the text ----
+
+fn editor_click(a: *app, x: f32, y: f32, clicks: u8) void = {
+	a.last_input = sdl_get_ticks();
+	a.quit_armed = false;
+	const pos = view_hit(&a.v, &a.ecv, &cur(a).ed, x, y);
+	if (clicks >= 3) {
+		editor::select_line(&cur(a).ed, pos);
+	} else if (clicks == 2) {
+		editor::select_word(&cur(a).ed, pos);
+	} else {
+		const extend = (sdl_get_mod_state() & KMOD_SHIFT) != 0;
+		editor::set_cursor(&cur(a).ed, pos, extend);
+		a.dragging_text = true;
+	};
+};
+
+// Sets the mouse cursor shape (created on first use).
+fn apply_cursor(a: *app, kind: u32) void = {
+	if (kind == a.cursor_kind || kind >= 12) {
+		return;
+	};
+	a.cursor_kind = kind;
+	match (a.cursors[kind: size]) {
+	case let c: *opaque =>
+		sdl_set_cursor(c);
+	case null =>
+		match (sdl_create_system_cursor(kind)) {
+		case let c: *opaque =>
+			a.cursors[kind: size] = c;
+			sdl_set_cursor(c);
+		case null => void;
+		};
+	};
+};
+
+// Keys while the input dialog is open.
+fn prompt_key(a: *app, k: key_event) void = {
+	const ctrl = (k.mods & KMOD_CTRL) != 0;
+	if (k.key == SDLK_ESCAPE) {
+		ui_close_prompt(&a.u);
+	} else if (k.key == SDLK_RETURN) {
+		confirm_prompt(a);
+	} else if (k.key == SDLK_BACKSPACE) {
+		ui_prompt_backspace(&a.u);
+	} else if (ctrl && is_letter(k.key, SDLK_V)) {
+		match (sdl_get_clipboard_text()) {
+		case let p: *[*]u8 =>
+			let n = 0z;
+			for (p[n] != 0) {
+				n += 1;
+			};
+			ui_prompt_insert(&a.u, p[0..n]);
+			sdl_free(p: *opaque);
+		case null => void;
+		};
+	};
+};
+
+// ---- language-aware editing commands ----
+
+fn do_comment(a: *app) void = {
+	const (open, close) = syntax::comment_markers(a.v.lang);
+	if (!editor::toggle_comment(&cur(a).ed, open, close)) {
+		say(a, "This language has no comment syntax");
+	};
+};
+
+// Tab indents a multi-line selection and inserts one unit otherwise; Shift+Tab removes one unit.
+fn do_tab(a: *app, shift: bool) void = {
+	const ed = &cur(a).ed;
+	const unit = syntax::indent_unit(a.v.lang);
+	if (shift) {
+		editor::dedent_lines(ed, unit);
+		return;
+	};
+	const (lo, hi) = editor::selection(ed);
+	if (buffer::line_of(&ed.buf, lo) != buffer::line_of(&ed.buf, hi)) {
+		editor::indent_lines(ed, unit);
+	} else {
+		editor::insert_text(ed, strings::toutf8(unit));
+	};
+};
+
+fn do_newline(a: *app) void = {
+	editor::newline_indent(&cur(a).ed, syntax::indent_unit(a.v.lang), syntax::colon_opens_block(a.v.lang));
+};
+
+fn type_text(a: *app, text: []u8) void = {
+	editor::type_char(&cur(a).ed, text, syntax::indent_unit(a.v.lang), syntax::quotes(a.v.lang));
+};
+
 export fn main() void = {
 	if (len(os::args) < 2) {
 		fmt::fatal("usage: leveret <font.ttf> [file]");
