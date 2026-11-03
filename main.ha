@@ -942,6 +942,156 @@ fn type_text(a: *app, text: []u8) void = {
 	editor::type_char(&cur(a).ed, text, syntax::indent_unit(a.v.lang), syntax::quotes(a.v.lang));
 };
 
+fn handle_key(a: *app, k: key_event, page: size) void = {
+	a.last_input = sdl_get_ticks();
+	a.quit_armed = false;
+	if (a.u.about) {
+		a.u.about = false;
+		return;
+	};
+	if (a.u.prompt) {
+		prompt_key(a, k);
+		return;
+	};
+	if (a.u.find) {
+		const fctrl = (k.mods & KMOD_CTRL) != 0;
+		const fshift = (k.mods & KMOD_SHIFT) != 0;
+		if (k.key == SDLK_ESCAPE) {
+			ui_close_find(&a.u);
+			return;
+		} else if (fctrl && k.key == SDLK_RETURN && a.u.find_replace) {
+			replace_all(a);
+			return;
+		} else if (k.key == SDLK_RETURN && !in_query(a)) {
+			replace_one(a);
+			return;
+		} else if (k.key == SDLK_RETURN || k.key == SDLK_F3) {
+			find_go(a, !fshift, false);
+			return;
+		} else if (k.key == SDLK_BACKSPACE) {
+			ui_find_backspace(&a.u);
+			if (in_query(a)) {
+				find_go(a, true, true);
+			};
+			return;
+		} else if (k.key == SDLK_TAB && a.u.find_replace) {
+			a.u.focus_repl = !a.u.focus_repl;
+			return;
+		} else if (fctrl && is_letter(k.key, SDLK_H)) {
+			open_replace(a);
+			return;
+		} else if (!fctrl && (k.key == SDLK_DELETE || k.key == SDLK_TAB)) {
+			return;
+		} else if (fctrl && is_letter(k.key, SDLK_V)) {
+			match (sdl_get_clipboard_text()) {
+			case let p: *[*]u8 =>
+				let n = 0z;
+				for (p[n] != 0) {
+					n += 1;
+				};
+				ui_find_insert(&a.u, p[0..n]);
+				sdl_free(p: *opaque);
+				if (in_query(a)) {
+					find_go(a, true, true);
+				};
+			case null => void;
+			};
+			return;
+		};
+	};
+	if (k.key == SDLK_ESCAPE && a.u.menu != action::NONE) {
+		a.u.menu = action::NONE;
+		return;
+	};
+	const ctrl = (k.mods & KMOD_CTRL) != 0;
+	const shift = (k.mods & KMOD_SHIFT) != 0;
+	if (k.key == SDLK_F1) {
+		a.u.about = true;
+	} else if (k.key == SDLK_F2) {
+		prompt_rename(a);
+	} else if (ctrl && is_letter(k.key, SDLK_S)) {
+		if (shift) {
+			prompt_save_as(a);
+		} else {
+			do_save(a);
+		};
+	} else if (ctrl && is_letter(k.key, SDLK_N)) {
+		prompt_new_file(a);
+	} else if (ctrl && is_letter(k.key, SDLK_O)) {
+		if (shift) {
+			run_action(a, action::OPEN_PROJECT);
+		} else {
+			run_action(a, action::OPEN_FILE);
+		};
+	} else if (ctrl && (k.key == SDLK_EQUALS || k.key == SDLK_PLUS || k.key == SDLK_KP_PLUS)) {
+		zoom_by(a, ZOOM_STEP);
+	} else if (ctrl && (k.key == SDLK_MINUS || k.key == SDLK_KP_MINUS)) {
+		zoom_by(a, -ZOOM_STEP);
+	} else if (ctrl && (k.key == SDLK_0 || k.key == SDLK_KP_0)) {
+		zoom_to(a, FONT_PT);
+	} else if (ctrl && is_letter(k.key, SDLK_H)) {
+		open_replace(a);
+	} else if (ctrl && k.key == SDLK_SLASH) {
+		do_comment(a);
+	} else if (ctrl && is_letter(k.key, SDLK_D)) {
+		editor::duplicate(&cur(a).ed);
+	} else if (ctrl && is_letter(k.key, SDLK_G)) {
+		run_action(a, action::GOTO_LINE);
+	} else if ((k.mods & KMOD_ALT) != 0 && (k.key == SDLK_UP || k.key == SDLK_DOWN)) {
+		editor::move_lines(&cur(a).ed, k.key == SDLK_UP);
+	} else if (!ctrl && k.key == SDLK_TAB) {
+		do_tab(a, shift);
+	} else if (!ctrl && k.key == SDLK_RETURN) {
+		do_newline(a);
+	} else if (!ctrl && k.key == SDLK_BACKSPACE) {
+		editor::backspace_smart(&cur(a).ed);
+	} else if (ctrl && is_letter(k.key, SDLK_T)) {
+		new_tab(a);
+	} else if (ctrl && is_letter(k.key, SDLK_W)) {
+		close_tab(a, a.active);
+	} else if (ctrl && k.key == SDLK_TAB) {
+		next_tab(a, shift);
+	} else if (ctrl && is_letter(k.key, SDLK_F)) {
+		open_find(a);
+	} else if (k.key == SDLK_F3) {
+		run_action(a, action::FIND_NEXT);
+	} else if (ctrl && is_letter(k.key, SDLK_B)) {
+		a.u.sb_open = !a.u.sb_open;
+	} else if (ctrl && is_letter(k.key, SDLK_A)) {
+		editor::select_all(&cur(a).ed);
+	} else if (ctrl && is_letter(k.key, SDLK_C)) {
+		copy_selection(&cur(a).ed);
+	} else if (ctrl && is_letter(k.key, SDLK_X)) {
+		copy_selection(&cur(a).ed);
+		editor::delete_selection(&cur(a).ed);
+	} else if (ctrl && is_letter(k.key, SDLK_V)) {
+		paste(&cur(a).ed);
+	} else if (ctrl && is_letter(k.key, SDLK_Z)) {
+		if (shift) {
+			editor::redo(&cur(a).ed);
+		} else {
+			editor::undo(&cur(a).ed);
+		};
+	} else if (ctrl && is_letter(k.key, SDLK_Y)) {
+		editor::redo(&cur(a).ed);
+	} else {
+		apply_key(&cur(a).ed, k.key, shift, page);
+	};
+};
+
+// Column number (in characters, from 1) for the status bar.
+fn column_of(ed: *editor::editor) size = {
+	const b = &ed.buf;
+	const ls = buffer::line_start(b, buffer::line_of(b, ed.cur));
+	let col = 1z;
+	for (let i = ls; i < ed.cur; i += 1) {
+		if ((buffer::byte_at(b, i) & 0xC0) != 0x80) {
+			col += 1;
+		};
+	};
+	return col;
+};
+
 export fn main() void = {
 	if (len(os::args) < 2) {
 		fmt::fatal("usage: leveret <font.ttf> [file]");
