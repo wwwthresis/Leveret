@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Leveret
+Comment=A cozy code editor
+Exec=leveret %f
+Icon=leveret
+Terminal=false
+Categories=Development;TextEditor;
+StartupWMClass=leveret

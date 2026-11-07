@@ -3,4 +3,4 @@
 set -e
 cd "$(dirname "$0")"
 hare build -lc -lSDL3 -lSDL3_ttf -o leveret .
-echo "done: ./leveret <font.ttf> [file]"
+echo "done: ./leveret [file or folder]"
