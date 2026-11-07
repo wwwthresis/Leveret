@@ -1252,22 +1252,37 @@ export fn main() void = {
 	let ui_busy = true;
 	set_title(win, cur(&a).path, cur(&a).ed.modified, false);
 
-	let running = true;
-	let quit_armed = false;
-	let shown_modified = ed.modified;
-	let shown_warn = false;
-	let last_input = sdl_get_ticks();
-	set_title(win, path, ed.modified, false);
+	for (a.running) {
+		// While something is moving, do not sleep (vsync sets the pace); otherwise wait for
+		// an event or for the moment the cursor should blink.
+		let timeout: i32 = 0;
+		if (!p.animating && !ui_busy) {
+			timeout = p.wake_ms: i32;
+			if (timeout > 250) {
+				timeout = 250; // to check the theme once a second
+			};
+			if (a.u.prompt && timeout > 16) {
+				timeout = 16; // cursor blink in the dialog
+			};
+		};
 
-	for (running) {
-		// Sleep until an event or until the caret has to blink.
-		const since = sdl_get_ticks() - last_input;
-		const timeout = (500 - since % 500): i32;
-
+		let cw = 0;
+		let ch = 0;
+		sdl_get_current_render_output_size(ren, &cw, &ch);
 		let ww = 0;
 		let wh = 0;
 		sdl_get_window_size(win, &ww, &wh);
-		const page = visible_rows(wh: f32, lh);
+		let ratio = 1.0f32;
+		if (ww > 0) {
+			ratio = (cw: f32) / (ww: f32);
+		};
+		const lh = ttf_get_font_line_skip(a.efont): f32;
+		const page_cv = canvas {
+			ren = ren, font = a.efont, ox = 0.0, oy = 0.0,
+			w = (cw: f32) - a.u.sb_cur, h = (ch: f32) - (TOOLBAR_H + STATUS_H) * a.scale,
+			lh = lh, scale = a.scale,
+		};
+		const page = visible_rows(&page_cv);
 
 		let ev = wait_event(&q, timeout);
 		for (true) {
@@ -1277,59 +1292,182 @@ export fn main() void = {
 					break;
 				};
 				if (s == signal::QUIT) {
-					if (ed.modified && !quit_armed) {
+					if (any_modified(&a) && !a.quit_armed) {
 						// The first close with unsaved changes only warns.
-						quit_armed = true;
+						a.quit_armed = true;
 					} else {
-						running = false;
+						a.running = false;
 					};
+				};
+			case let w: wheel_event =>
+				if ((sdl_get_mod_state() & KMOD_CTRL) != 0 && a.u.mx > a.u.sb_cur) {
+					if (w.dy > 0.0f32) {
+						zoom_by(&a, ZOOM_STEP);
+					} else if (w.dy < 0.0f32) {
+						zoom_by(&a, -ZOOM_STEP);
+					};
+				} else if (!ui_wheel(&a.u, w.dy, lh)) {
+					view_wheel(&a.v, w.dx, w.dy, lh);
+				};
+			case let m: mouse_event =>
+				const mxp = m.x * ratio;
+				const myp = m.y * ratio;
+				if (m.kind == 0) {
+					ui_mouse_move(&a.u, mxp, myp, a.scale, cw: f32);
+					if (a.dragging_text) {
+						const pos = view_hit(&a.v, &a.ecv, &cur(&a).ed, mxp, myp);
+						editor::set_cursor(&cur(&a).ed, pos, true);
+						a.last_input = sdl_get_ticks();
+					};
+				} else if (m.kind == 1 && m.button == 1) {
+					const act = ui_mouse_down(&a.u, mxp, myp);
+					if (act == action::EDITOR) {
+						editor_click(&a, mxp, myp, m.clicks);
+					} else {
+						run_action(&a, act);
+					};
+				} else if (m.kind == 2) {
+					ui_mouse_up(&a.u);
+					a.dragging_text = false;
 				};
 			case let t: text_event =>
-				editor::insert_text(&ed, t.text);
-				last_input = sdl_get_ticks();
-				quit_armed = false;
-			case let k: key_event =>
-				last_input = sdl_get_ticks();
-				quit_armed = false;
-				const ctrl = (k.mods & KMOD_CTRL) != 0;
-				const shift = (k.mods & KMOD_SHIFT) != 0;
-				if (ctrl && is_letter(k.key, SDLK_S)) {
-					save(&ed, path);
-				} else if (ctrl && is_letter(k.key, SDLK_A)) {
-					editor::select_all(&ed);
-				} else if (ctrl && is_letter(k.key, SDLK_C)) {
-					copy_selection(&ed);
-				} else if (ctrl && is_letter(k.key, SDLK_X)) {
-					copy_selection(&ed);
-					editor::delete_selection(&ed);
-				} else if (ctrl && is_letter(k.key, SDLK_V)) {
-					paste(&ed);
-				} else if (ctrl && is_letter(k.key, SDLK_Z)) {
-					if (shift) {
-						editor::redo(&ed);
-					} else {
-						editor::undo(&ed);
+				a.last_input = sdl_get_ticks();
+				a.quit_armed = false;
+				if (a.u.prompt) {
+					ui_prompt_insert(&a.u, t.text);
+				} else if (a.u.find) {
+					ui_find_insert(&a.u, t.text);
+					if (in_query(&a)) {
+						find_go(&a, true, true);
 					};
-				} else if (ctrl && is_letter(k.key, SDLK_Y)) {
-					editor::redo(&ed);
-				} else {
-					apply_key(&ed, k.key, shift, page);
+				} else if (!a.u.about) {
+					type_text(&a, t.text);
 				};
+			case let k: key_event =>
+				handle_key(&a, k, page);
 			};
 			ev = poll_event(&q);
 		};
 
-		if (ed.modified != shown_modified || quit_armed != shown_warn) {
-			shown_modified = ed.modified;
-			shown_warn = quit_armed;
-			set_title(win, path, ed.modified, quit_armed);
+		// Caelestia theme and window scale: checked once a second.
+		const now = sdl_get_ticks();
+		if (now - last_theme >= 1000) {
+			last_theme = now;
+			if (theme::poll(&a.th)) {
+				view_invalidate(&a.v);
+			};
+			const ns = sdl_get_window_display_scale(win);
+			if (ns >= 0.5f32 && ns != a.scale) {
+				match (open_font(a.fontpath, FONT_PT * ns)) {
+				case let nf: *opaque =>
+					ttf_close_font(a.font);
+					a.font = nf;
+					match (open_font(a.fontpath, a.ed_pt * ns)) {
+					case let ef: *opaque =>
+						ttf_close_font(a.efont);
+						a.efont = ef;
+					case null => void;
+					};
+					a.scale = ns;
+					view_invalidate(&a.v);
+					ui_flush(&a.u);
+				case null => void;
+				};
+			};
 		};
 
-		const caret_on = ((sdl_get_ticks() - last_input) / 500) % 2 == 0;
-		view_draw(&v, ren, font, &ed, ww: f32, wh: f32, lh, caret_on);
+		if (cur(&a).ed.modified != shown_modified || a.quit_armed != shown_warn || cur(&a).path != shown_path) {
+			shown_modified = cur(&a).ed.modified;
+			shown_warn = a.quit_armed;
+			free(shown_path);
+			shown_path = strings::dup(cur(&a).path)!;
+			set_title(win, cur(&a).path, cur(&a).ed.modified, a.quit_armed);
+		};
+
+		// Data for the status bar.
+		a.u.file_path = cur(&a).path;
+		a.u.lang_name = syntax::name(a.v.lang);
+		a.u.modified = cur(&a).ed.modified;
+		delete(a.u.tab_paths[..]);
+		delete(a.u.tab_mod[..]);
+		for (let i = 0z; i < len(a.docs); i += 1) {
+			append(a.u.tab_paths, a.docs[i].path)!;
+			append(a.u.tab_mod, a.docs[i].ed.modified)!;
+		};
+		a.u.tab_active = a.active;
+		a.u.line = buffer::line_of(&cur(&a).ed.buf, cur(&a).ed.cur) + 1;
+		a.u.col = column_of(&cur(&a).ed);
+
+		sdl_get_current_render_output_size(ren, &cw, &ch);
+		const now_ns = sdl_get_ticks_ns();
+		let dt = ((now_ns - last_ns): f32) / 1000000000.0f32;
+		last_ns = now_ns;
+		if (dt > 0.05f32) {
+			dt = 0.05f32;
+		};
+		if (dt < 0.001f32) {
+			dt = 0.001f32;
+		};
+
+		const lay = ui_layout(&a.u, cw: f32, ch: f32, a.scale, dt);
+		const full = canvas {
+			ren = ren, font = a.font, ox = 0.0, oy = 0.0,
+			w = cw: f32, h = ch: f32,
+			lh = ttf_get_font_line_skip(a.font): f32, scale = a.scale,
+		};
+		let ecv = full;
+		ecv.font = a.efont;
+		ecv.lh = ttf_get_font_line_skip(a.efont): f32;
+		ecv.ox = lay.x;
+		ecv.oy = lay.y;
+		ecv.w = lay.w;
+		ecv.h = lay.h;
+
+		// Background. The window buffer is premultiplied, so the color is multiplied by alpha by hand.
+		const a8 = (a.th.opacity * 255.0f32): u8;
+		sdl_set_render_draw_color(
+			ren,
+			premul(a.th.bg.r, a8),
+			premul(a.th.bg.g, a8),
+			premul(a.th.bg.b, a8),
+			a8,
+		);
+		sdl_render_clear(ren);
+
+		const idle = sdl_get_ticks() - a.last_input;
+		a.ecv = ecv;
+		if (a.u.find) {
+			if (a.fs_serial != cur(&a).ed.last.serial || a.fs_cur != cur(&a).ed.cur || a.fs_anchor != cur(&a).ed.anchor || a.fs_sig != query_sig(a.u.find_text)) {
+				find_update_counts(&a);
+			};
+			view_set_find(&a.v, a.u.find_text);
+		} else {
+			const none: []u8 = [];
+			view_set_find(&a.v, none);
+		};
+		p = view_frame(&a.v, &ecv, &cur(&a).ed, &a.th, now_ns, idle);
+		ui_busy = ui_draw(&a.u, &full, &a.th, a.v.mascot, a.v.mascot_aspect, idle);
+		// After drawing: the hit list of this frame is complete only now.
+		apply_cursor(&a, ui_cursor_kind(&a.u));
+		sdl_render_present(ren);
 	};
 
-	view_finish(&v);
-	ttf_quit();
-	sdl_quit();
+	free(shown_path);
+	ui_finish(&a.u);
+	view_finish(&a.v);
+	ttf_close_font(a.efont);
+	ttf_close_font(a.font);
+	for (let i = 0z; i < len(a.docs); i += 1) {
+		editor::finish(&a.docs[i].ed);
+		if (len(a.docs[i].path) > 0) {
+			free(a.docs[i].path);
+		};
+	};
+	free(a.docs);
+	if (len(a.root) > 0) {
+		free(a.root);
+	};
+	if (len(a.target) > 0) {
+		free(a.target);
+	};
 };
