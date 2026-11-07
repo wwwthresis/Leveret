@@ -1093,39 +1093,164 @@ fn column_of(ed: *editor::editor) size = {
 };
 
 export fn main() void = {
-	if (len(os::args) < 2) {
-		fmt::fatal("usage: leveret <font.ttf> [file]");
+	// leveret [file or folder] - the font is found automatically (LEVERET_FONT or typical paths).
+	// The old form leveret font.ttf [file] also works.
+	let arg = "";
+	let fontpath = "";
+	let have_font = false;
+	match (find_font()) {
+	case let f: str =>
+		fontpath = f;
+		have_font = true;
+	case void => void;
 	};
-	let path = "";
-	if (len(os::args) >= 3) {
-		path = os::args[2];
+	for (let i = 1z; i < len(os::args); i += 1) {
+		if (strings::hassuffix(os::args[i], ".ttf")) {
+			fontpath = os::args[i];
+			have_font = true;
+		} else {
+			arg = os::args[i];
+		};
+	};
+	if (!have_font) {
+		fmt::fatal("no monospace font found: set LEVERET_FONT=/path/to/font.ttf");
 	};
 
-	let ed = match (open_editor(path)) {
+	// What to open: a file, a project folder or nothing.
+	let start_path = "";
+	let start_root = "";
+	if (len(arg) > 0) {
+		const full = paths::resolve("", arg);
+		let is_dir = false;
+		match (os::stat(full)) {
+		case let st: fs::filestat =>
+			is_dir = fs::isdir(st.mode);
+		case fs::error => void;
+		};
+		if (is_dir) {
+			start_root = full;
+		} else {
+			start_path = full;
+			start_root = strings::dup(paths::dirname(full))!;
+		};
+	};
+
+	let ed = match (open_editor(start_path)) {
 	case let e: editor::editor =>
 		yield e;
 	case void =>
 		return; // reason already printed
 	};
-	defer editor::finish(&ed);
+
+	let th = theme::new();
+	defer theme::finish(&th);
+	theme::poll(&th);
+
+	const hint_k = cstr("SDL_APP_ID");
+	defer free(hint_k);
+	const hint_v = cstr("leveret");
+	defer free(hint_v);
+	sdl_set_hint(&hint_k[0]: *const c::char, &hint_v[0]: *const c::char);
 
 	if (!sdl_init(SDL_INIT_VIDEO) || !ttf_init()) {
 		fmt::fatal("could not start SDL or SDL_ttf");
 	};
+	defer sdl_quit();
+	defer ttf_quit();
 
 	const title = cstr("Leveret");
 	defer free(title);
-	const win = sdl_create_window(&title[0]: *const c::char, 1100, 700, SDL_WINDOW_RESIZABLE) as *opaque;
-	const ren = sdl_create_renderer(win, null) as *opaque;
+	const flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_TRANSPARENT;
+	const win = match (sdl_create_window(&title[0]: *const c::char, 1200, 760, flags)) {
+	case let w: *opaque =>
+		yield w;
+	case null =>
+		fmt::fatal("could not create the window");
+	};
+	const ren = match (sdl_create_renderer(win, null)) {
+	case let r: *opaque =>
+		yield r;
+	case null =>
+		fmt::fatal("could not create the renderer");
+	};
+	sdl_set_render_vsync(ren, 1);
+	sdl_set_render_draw_blend_mode(ren, SDL_BLENDMODE_BLEND);
 	sdl_start_text_input(win);
+	apply_icon(win);
 
-	const fontpath = cstr(os::args[1]);
-	defer free(fontpath);
-	const font = ttf_open_font(&fontpath[0]: *const c::char, 22.0) as *opaque;
-	const lh = ttf_get_font_line_skip(font): f32;
+	let scale = sdl_get_window_display_scale(win);
+	if (scale < 0.5f32) {
+		scale = 1.0f32;
+	};
+	const efont = match (open_font(fontpath, FONT_PT * scale)) {
+	case let f: *opaque =>
+		yield f;
+	case null =>
+		fmt::fatal("could not open the font");
+	};
+	const font = match (open_font(fontpath, FONT_PT * scale)) {
+	case let f: *opaque =>
+		yield f;
+	case null =>
+		fmt::fatal("could not open the font");
+	};
 
-	let v = view_new();
+	const page0 = canvas {
+		ren = ren, font = font, ox = 0.0, oy = 0.0, w = 0.0, h = 0.0, lh = 1.0, scale = 1.0,
+	};
+	let a = app {
+		docs = [],
+		active = 0,
+		close_armed = 1,
+		root = "",
+		target = "",
+		th = th,
+		v = view_new(),
+		u = ui_new(),
+		win = win,
+		ren = ren,
+		font = font,
+		efont = efont,
+		ed_pt = FONT_PT,
+		fontpath = fontpath,
+		scale = scale,
+		running = true,
+		quit_armed = false,
+		last_input = sdl_get_ticks(),
+		ecv = page0,
+		dragging_text = false,
+		cursors = [null...],
+		cursor_kind = 0,
+		fs_serial = 0,
+		fs_cur = 0,
+		fs_anchor = 0,
+		fs_sig = 0,
+	};
+	append(a.docs, doc { ed = ed, path = "" })!;
+	a.close_armed = len(a.docs);
+	view_set_mascot(&a.v, load_mascot(ren));
+	a.u.icons = load_icons(ren);
+	a.u.opacity_pct = (a.th.opacity * 100.0f32 + 0.5f32): u32;
+	if (len(start_path) > 0) {
+		set_path(&a, start_path);
+		free(start_path);
+		ui_select(&a.u, cur(&a).path);
+	};
+	if (len(start_root) > 0) {
+		set_str(&a.root, start_root);
+		free(start_root);
+		ui_set_project(&a.u, a.root);
+	};
+
 	let q = queue { raw = [0...] };
+	let last_theme = sdl_get_ticks();
+	let last_ns = sdl_get_ticks_ns();
+	let shown_modified = cur(&a).ed.modified;
+	let shown_warn = false;
+	let shown_path = strings::dup(cur(&a).path)!;
+	let p = pace { animating = true, wake_ms = 0 };
+	let ui_busy = true;
+	set_title(win, cur(&a).path, cur(&a).ed.modified, false);
 
 	let running = true;
 	let quit_armed = false;
