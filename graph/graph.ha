@@ -592,3 +592,247 @@ fn block_end(f: *source, i: size, lang: str, from: size) size = {
 	};
 	return i;
 };
+
+// ---- adding files ----
+
+// Finds the symbols of a file and adds the file and its nodes.
+export fn add_file(g: *graph, path: str, src: []u8) size = {
+	let copy: []u8 = [];
+	append(copy, src...)!;
+	const lang = syntax::detect(path);
+	const starts = line_starts(copy);
+	const mask = build_mask(lang, copy, starts);
+	append(g.files, source {
+		path = strings::dup(path)!,
+		src = copy,
+		mask = mask,
+		starts = starts,
+		lang = lang,
+	})!;
+	const fi = len(g.files) - 1;
+	extract(g, fi);
+	return fi;
+};
+
+fn extract(g: *graph, fi: size) void = {
+	const f = &g.files[fi];
+	const lang = syntax::name(f.lang);
+	for (let i = 0z; i < len(f.starts); i += 1) {
+		if (len(g.nodes) >= MAX_NODES) {
+			return;
+		};
+		const d = match (parse_def(f, i)) {
+		case let d: found =>
+			yield d;
+		case void =>
+			continue;
+		};
+		const last = block_end(f, i, lang, f.starts[i]);
+		append(g.nodes, node {
+			name = strings::dup(word(f, d.at, d.end))!,
+			kind = d.kind,
+			file = fi,
+			line = i,
+			end_line = last,
+			start = f.starts[i],
+			end = line_end(f, last),
+			name_at = d.at,
+			x = 0.0f32,
+			y = 0.0f32,
+			vx = 0.0f32,
+			vy = 0.0f32,
+			w = 230.0f32,
+			h = 90.0f32,
+			pinned = false,
+			placed = false,
+			hidden = false,
+			deg = 0,
+		})!;
+	};
+};
+
+export fn node_text(g: *graph, i: size) []u8 = {
+	const n = &g.nodes[i];
+	return g.files[n.file].src[n.start..n.end];
+};
+
+// Index of the node with this name in the file with this path.
+export fn find_node(g: *graph, path: str, name: str) (size | void) = {
+	for (let i = 0z; i < len(g.nodes); i += 1) {
+		if (g.nodes[i].name == name && g.files[g.nodes[i].file].path == path) {
+			return i;
+		};
+	};
+	return;
+};
+
+// Index of the file with this path.
+export fn find_file(g: *graph, path: str) (size | void) = {
+	for (let i = 0z; i < len(g.files); i += 1) {
+		if (g.files[i].path == path) {
+			return i;
+		};
+	};
+	return;
+};
+
+// Replaces the source of a file (after it was edited).
+export fn reindex_file(g: *graph, fi: size, src: []u8) void = {
+	// Remember the old positions.
+	let old: []node = [];
+	defer free(old);
+	let kept: []node = [];
+	for (let i = 0z; i < len(g.nodes); i += 1) {
+		if (g.nodes[i].file == fi) {
+			append(old, g.nodes[i])!;
+		} else {
+			append(kept, g.nodes[i])!;
+		};
+	};
+	free(g.nodes);
+	g.nodes = kept;
+
+	const f = &g.files[fi];
+	free(f.src);
+	free(f.mask);
+	free(f.starts);
+	f.src = [];
+	append(f.src, src...)!;
+	f.starts = line_starts(f.src);
+	f.mask = build_mask(f.lang, f.src, f.starts);
+	const first = len(g.nodes);
+	extract(g, fi);
+	for (let i = first; i < len(g.nodes); i += 1) {
+		for (let j = 0z; j < len(old); j += 1) {
+			if (old[j].name == g.nodes[i].name && old[j].kind == g.nodes[i].kind) {
+				g.nodes[i].x = old[j].x;
+				g.nodes[i].y = old[j].y;
+				g.nodes[i].pinned = old[j].pinned;
+				g.nodes[i].hidden = old[j].hidden;
+				g.nodes[i].w = old[j].w;
+				g.nodes[i].h = old[j].h;
+				g.nodes[i].placed = true;
+				break;
+			};
+		};
+	};
+	for (let j = 0z; j < len(old); j += 1) {
+		free(old[j].name);
+	};
+	link(g);
+	place_new(g);
+	g.alpha = 1.0f32;
+};
+
+// ---- links ----
+
+fn fnv(s: str) u32 = {
+	let h = 2166136261u32;
+	const b = strings::toutf8(s);
+	for (let i = 0z; i < len(b); i += 1) {
+		h = (h ^ b[i]: u32) * 16777619u32;
+	};
+	return h;
+};
+
+// The name that other code uses: for "M.name" or "A::b" the last part.
+fn short_name(n: str) str = {
+	const b = strings::toutf8(n);
+	let s = len(b);
+	for (s > 0 && b[s - 1] != 46 && b[s - 1] != 58) {
+		s -= 1;
+	};
+	return strings::fromutf8_unsafe(b[s..]);
+};
+
+// Builds the edges: node A is linked to node B when the code of A mentions the name of B.
+export fn link(g: *graph) void = {
+	delete(g.edges[..]);
+	const n = len(g.nodes);
+	for (let i = 0z; i < n; i += 1) {
+		g.nodes[i].deg = 0;
+	};
+	if (n == 0) {
+		return;
+	};
+	let cap = 16z;
+	for (cap < n * 4) {
+		cap *= 2;
+	};
+	// Open-addressing table of node indices (n means empty).
+	let table: []size = alloc([n...], cap)!;
+	defer free(table);
+	for (let i = 0z; i < n; i += 1) {
+		const nm = short_name(g.nodes[i].name);
+		if (len(nm) < 2) {
+			continue;
+		};
+		let h = (fnv(nm): size) & (cap - 1);
+		for (table[h] != n) {
+			h = (h + 1) & (cap - 1);
+		};
+		table[h] = i;
+	};
+	let stamp: []size = alloc([0z...], n)!;
+	defer free(stamp);
+	let cand: []size = [];
+	defer free(cand);
+
+	for (let i = 0z; i < n; i += 1) {
+		const nd = &g.nodes[i];
+		const f = &g.files[nd.file];
+		let p = nd.start;
+		const end = nd.end;
+		for (p < end) {
+			if (!is_start(f.src[p]) || (p > 0 && is_ident(f.src[p - 1])) || !is_code(f.mask, p)) {
+				p += 1;
+				continue;
+			};
+			let q = p;
+			for (q < end && is_ident(f.src[q])) {
+				q += 1;
+			};
+			const tok_start = p;
+			p = q;
+			if (tok_start < nd.name_at + len(strings::toutf8(nd.name)) && tok_start >= nd.name_at) {
+				continue;
+			};
+			const w = strings::fromutf8_unsafe(f.src[tok_start..q]);
+			if (len(w) < 2) {
+				continue;
+			};
+			delete(cand[..]);
+			let h = (fnv(w): size) & (cap - 1);
+			for (table[h] != n) {
+				const j = table[h];
+				if (j != i && short_name(g.nodes[j].name) == w) {
+					append(cand, j)!;
+				};
+				h = (h + 1) & (cap - 1);
+			};
+			if (len(cand) == 0 || len(cand) > 3) {
+				continue;
+			};
+			// Prefer definitions in the same file.
+			let same = 0z;
+			for (let c = 0z; c < len(cand); c += 1) {
+				if (g.nodes[cand[c]].file == nd.file) {
+					same += 1;
+				};
+			};
+			for (let c = 0z; c < len(cand); c += 1) {
+				const j = cand[c];
+				if (same > 0 && g.nodes[j].file != nd.file) {
+					continue;
+				};
+				if (stamp[j] == i + 1) {
+					continue;
+				};
+				stamp[j] = i + 1;
+				append(g.edges, edge { from = i, to = j })!;
+				g.nodes[i].deg += 1;
+				g.nodes[j].deg += 1;
+			};
+		};
+	};
+};
