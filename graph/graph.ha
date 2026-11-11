@@ -207,3 +207,388 @@ fn ident_at(f: *source, p: size, le: size) ((size, size) | void) = {
 	};
 	return;
 };
+
+fn word(f: *source, a: size, b: size) str = strings::fromutf8_unsafe(f.src[a..b]);
+
+fn is_modifier(w: str) bool = {
+	switch (w) {
+	case "pub", "export", "public", "private", "protected", "static", "async", "unsafe",
+		"extern", "inline", "final", "abstract", "default", "override", "virtual",
+		"open", "internal", "suspend", "local", "typedef", "const", "sealed" =>
+		return true;
+	case =>
+		return false;
+	};
+};
+
+fn is_control(w: str) bool = {
+	switch (w) {
+	case "if", "for", "while", "switch", "return", "sizeof", "catch", "else", "do",
+		"defined", "case", "new", "throw", "delete" =>
+		return true;
+	case =>
+		return false;
+	};
+};
+
+fn fn_keyword(lang: str, kw: str) bool = {
+	switch (lang) {
+	case "Hare", "Rust" =>
+		return kw == "fn";
+	case "Go" =>
+		return kw == "func";
+	case "Python" =>
+		return kw == "def";
+	case "JavaScript", "TypeScript", "Lua", "Shell" =>
+		return kw == "function";
+	case =>
+		return false;
+	};
+};
+
+fn type_keyword(lang: str, kw: str) bool = {
+	switch (lang) {
+	case "Hare", "Go" =>
+		return kw == "type";
+	case "Rust" =>
+		return kw == "struct" || kw == "enum" || kw == "trait" || kw == "union";
+	case "Python", "JavaScript" =>
+		return kw == "class";
+	case "TypeScript" =>
+		return kw == "class" || kw == "interface" || kw == "enum" || kw == "type";
+	case "Java" =>
+		return kw == "class" || kw == "interface" || kw == "enum";
+	case "C" =>
+		return kw == "struct" || kw == "enum" || kw == "union";
+	case "C++" =>
+		return kw == "struct" || kw == "enum" || kw == "union" || kw == "class";
+	case =>
+		return false;
+	};
+};
+
+fn c_family(lang: str) bool = lang == "C" || lang == "C++" || lang == "Java";
+
+fn indent_based(lang: str) bool = lang == "Python" || lang == "Lua";
+
+// Does the line have a code '{', or does the next non-blank line start with one?
+fn opens_block(f: *source, i: size) bool = {
+	const ls = f.starts[i];
+	const le = line_end(f, i);
+	for (let p = ls; p < le; p += 1) {
+		if (f.src[p] == 123 && is_code(f.mask, p)) {
+			return true;
+		};
+	};
+	let j = i + 1;
+	for (j < len(f.starts) && j < i + 4 && is_blank_line(f, j)) {
+		j += 1;
+	};
+	if (j < len(f.starts)) {
+		const p = skip_ws(f.src, f.starts[j], line_end(f, j));
+		return p < line_end(f, j) && f.src[p] == 123;
+	};
+	return false;
+};
+
+type found = struct {
+	at: size,
+	end: size,
+	kind: nkind,
+};
+
+// Recognizes a definition on line i.
+fn parse_def(f: *source, i: size) (found | void) = {
+	const lang = syntax::name(f.lang);
+	const ls = f.starts[i];
+	const le = line_end(f, i);
+	let p = skip_ws(f.src, ls, le);
+	if (p >= le) {
+		return;
+	};
+
+	// Shell: "name() {"
+	if (lang == "Shell") {
+		match (ident_at(f, p, le)) {
+		case let t: (size, size) =>
+			if (word(f, t.0, t.1) != "function") {
+				const q = skip_ws(f.src, t.1, le);
+				if (q + 1 < le && f.src[q] == 40 && f.src[q + 1] == 41) {
+					return found { at = t.0, end = t.1, kind = nkind::FN };
+				};
+			};
+		case void => void;
+		};
+	};
+
+	// Skip modifiers and attributes (pub, export, async, @test ...).
+	let tok: (size, size) = (0, 0);
+	let seen = false;
+	for (true) {
+		if (p < le && f.src[p] == 64 && is_code(f.mask, p)) {
+			p += 1;
+			match (ident_at(f, p, le)) {
+			case let t: (size, size) =>
+				p = skip_ws(f.src, t.1, le);
+			case void =>
+				return;
+			};
+			continue;
+		};
+		match (ident_at(f, p, le)) {
+		case let t: (size, size) =>
+			tok = t;
+			seen = true;
+		case void =>
+			return;
+		};
+		const w = word(f, tok.0, tok.1);
+
+		// JS/TS: const name = (...) => ... / function ...
+		if ((lang == "JavaScript" || lang == "TypeScript") && (w == "const" || w == "let" || w == "var")) {
+			return parse_arrow(f, tok.1, le);
+		};
+		if (is_modifier(w)) {
+			p = skip_ws(f.src, tok.1, le);
+			if (w == "pub" && p < le && f.src[p] == 40) {
+				for (p < le && f.src[p] != 41) {
+					p += 1;
+				};
+				p = skip_ws(f.src, p + 1, le);
+			};
+			continue;
+		};
+		break;
+	};
+	if (!seen) {
+		return;
+	};
+	const kw = word(f, tok.0, tok.1);
+
+	if (fn_keyword(lang, kw) || type_keyword(lang, kw)) {
+		let q = skip_ws(f.src, tok.1, le);
+		if (lang == "Go" && kw == "func" && q < le && f.src[q] == 40) {
+			// Receiver: func (r *T) name(...)
+			for (q < le && f.src[q] != 41) {
+				q += 1;
+			};
+			q = skip_ws(f.src, q + 1, le);
+		};
+		if (q < le && f.src[q] == 42 && lang == "JavaScript") {
+			q = skip_ws(f.src, q + 1, le);
+		};
+		match (ident_at(f, q, le)) {
+		case let t: (size, size) =>
+			let e = t.1;
+			if (lang == "Lua") {
+				for (e + 1 < le && (f.src[e] == 46 || f.src[e] == 58) && is_start(f.src[e + 1])) {
+					e += 1;
+					for (e < le && is_ident(f.src[e])) {
+						e += 1;
+					};
+				};
+			};
+			const kind = if (fn_keyword(lang, kw)) nkind::FN else nkind::TYPE;
+			// In C-like languages "struct x y;" is a variable, not a definition.
+			if (kind == nkind::TYPE && c_family(lang) && !opens_block(f, i)) {
+				return;
+			};
+			return found { at = t.0, end = e, kind = kind };
+		case void =>
+			return;
+		};
+	};
+
+	if (c_family(lang)) {
+		return parse_c_function(f, i, ls, le);
+	};
+	return;
+};
+
+// const name = (a, b) => ...; const name = function ...; const name = x => ...
+fn parse_arrow(f: *source, after_kw: size, le: size) (found | void) = {
+	let p = skip_ws(f.src, after_kw, le);
+	const name = match (ident_at(f, p, le)) {
+	case let t: (size, size) =>
+		yield t;
+	case void =>
+		return;
+	};
+	p = skip_ws(f.src, name.1, le);
+	// Optional type annotation up to '='.
+	for (p < le && f.src[p] != 61) {
+		p += 1;
+	};
+	if (p >= le) {
+		return;
+	};
+	p = skip_ws(f.src, p + 1, le);
+	match (ident_at(f, p, le)) {
+	case let t: (size, size) =>
+		const w = word(f, t.0, t.1);
+		if (w == "async") {
+			p = skip_ws(f.src, t.1, le);
+		} else if (w == "function") {
+			return found { at = name.0, end = name.1, kind = nkind::FN };
+		} else {
+			// x => ...
+			const q = skip_ws(f.src, t.1, le);
+			if (q + 1 < le && f.src[q] == 61 && f.src[q + 1] == 62) {
+				return found { at = name.0, end = name.1, kind = nkind::FN };
+			};
+			return;
+		};
+	case void => void;
+	};
+	if (p < le && f.src[p] == 40) {
+		let depth = 0z;
+		for (p < le) {
+			if (f.src[p] == 40) {
+				depth += 1;
+			} else if (f.src[p] == 41) {
+				depth -= 1;
+				if (depth == 0) {
+					break;
+				};
+			};
+			p += 1;
+		};
+		const q = skip_ws(f.src, p + 1, le);
+		if (q + 1 < le && f.src[q] == 61 && f.src[q + 1] == 62) {
+			return found { at = name.0, end = name.1, kind = nkind::FN };
+		};
+	};
+	return;
+};
+
+// "int main(int argc, char **argv) {" / "public void run() {"
+fn parse_c_function(f: *source, i: size, ls: size, le: size) (found | void) = {
+	const p0 = skip_ws(f.src, ls, le);
+	if (f.src[p0] == 35 || f.src[p0] == 47 || f.src[p0] == 42 || f.src[p0] == 125) {
+		return;
+	};
+	let paren = le;
+	for (let p = p0; p < le; p += 1) {
+		if (!is_code(f.mask, p)) {
+			continue;
+		};
+		if (f.src[p] == 61 || f.src[p] == 59) {
+			return;
+		};
+		if (f.src[p] == 40) {
+			paren = p;
+			break;
+		};
+	};
+	if (paren >= le) {
+		return;
+	};
+	let e = paren;
+	for (e > p0 && (f.src[e - 1] == 32 || f.src[e - 1] == 9)) {
+		e -= 1;
+	};
+	let s = e;
+	for (s > p0 && is_ident(f.src[s - 1])) {
+		s -= 1;
+	};
+	if (s == e || !is_start(f.src[s])) {
+		return;
+	};
+	if (is_control(word(f, s, e))) {
+		return;
+	};
+	// A return type (or modifiers) must come first.
+	let before = false;
+	for (let p = p0; p < s; p += 1) {
+		if (is_ident(f.src[p])) {
+			before = true;
+		};
+	};
+	if (!before) {
+		return;
+	};
+	// The line must not end a statement, and a block must follow.
+	let last = le;
+	for (last > p0 && (f.src[last - 1] == 32 || f.src[last - 1] == 9 || f.src[last - 1] == 13)) {
+		last -= 1;
+	};
+	if (last > p0 && f.src[last - 1] == 59) {
+		return;
+	};
+	if (!opens_block(f, i)) {
+		return;
+	};
+	return found { at = s, end = e, kind = nkind::FN };
+};
+
+// Last line of the symbol that starts on line i (inclusive).
+fn block_end(f: *source, i: size, lang: str, from: size) size = {
+	if (indent_based(lang)) {
+		const base = indent_of(f, i);
+		let last = i;
+		let j = i + 1;
+		for (j < len(f.starts) && j < i + MAX_BODY_LINES) {
+			if (is_blank_line(f, j)) {
+				j += 1;
+				continue;
+			};
+			const ind = indent_of(f, j);
+			if (ind > base) {
+				last = j;
+				j += 1;
+				continue;
+			};
+			// Lua closes blocks with "end" at the same indentation.
+			if (lang == "Lua" && ind == base) {
+				const p = skip_ws(f.src, f.starts[j], line_end(f, j));
+				if (p + 3 <= line_end(f, j) && word(f, p, p + 3) == "end") {
+					last = j;
+				};
+			};
+			break;
+		};
+		return last;
+	};
+
+	// Braces: the first '{' outside parentheses starts the body; a ';' before it ends a
+	// declaration or a one-line definition.
+	let pd = 0z;
+	let depth = 0z;
+	let opened = false;
+	const limit_line = if (i + MAX_BODY_LINES < len(f.starts)) i + MAX_BODY_LINES else len(f.starts);
+	const limit = if (limit_line < len(f.starts)) f.starts[limit_line] else len(f.src);
+	for (let p = from; p < limit; p += 1) {
+		if (!is_code(f.mask, p)) {
+			continue;
+		};
+		const c = f.src[p];
+		if (!opened) {
+			if (c == 40 || c == 91) {
+				pd += 1;
+			} else if (c == 41 || c == 93) {
+				if (pd > 0) {
+					pd -= 1;
+				};
+			} else if (c == 59 && pd == 0) {
+				return line_at(f, p);
+			} else if (c == 123 && pd == 0) {
+				opened = true;
+				depth = 1;
+			};
+			// Too many lines without a body: treat it as a one-liner.
+			if (!opened && line_at(f, p) > i + MAX_HEADER_LINES) {
+				return i;
+			};
+		} else {
+			if (c == 123) {
+				depth += 1;
+			} else if (c == 125) {
+				depth -= 1;
+				if (depth == 0) {
+					return line_at(f, p);
+				};
+			};
+		};
+	};
+	return i;
+};
