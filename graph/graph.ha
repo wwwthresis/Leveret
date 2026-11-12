@@ -1063,3 +1063,191 @@ export fn bounds(g: *graph) (f32, f32, f32, f32) = {
 };
 
 // Shows only node i and the nodes directly connected to it.
+export fn focus(g: *graph, i: size) void = {
+	for (let k = 0z; k < len(g.nodes); k += 1) {
+		g.nodes[k].hidden = k != i;
+	};
+	for (let e = 0z; e < len(g.edges); e += 1) {
+		if (g.edges[e].from == i) {
+			g.nodes[g.edges[e].to].hidden = false;
+		};
+		if (g.edges[e].to == i) {
+			g.nodes[g.edges[e].from].hidden = false;
+		};
+	};
+	g.alpha = 1.0f32;
+};
+
+// Shows every node again.
+export fn show_all(g: *graph) void = {
+	for (let k = 0z; k < len(g.nodes); k += 1) {
+		g.nodes[k].hidden = false;
+	};
+	g.alpha = 1.0f32;
+};
+
+// Number of nodes that are shown.
+export fn shown(g: *graph) size = {
+	let c = 0z;
+	for (let k = 0z; k < len(g.nodes); k += 1) {
+		if (!g.nodes[k].hidden) {
+			c += 1;
+		};
+	};
+	return c;
+};
+
+// ---- tests ----
+
+fn has_node(g: *graph, name: str, kind: nkind, line: size, end_line: size) bool = {
+	for (let i = 0z; i < len(g.nodes); i += 1) {
+		const n = &g.nodes[i];
+		if (n.name == name && n.kind == kind && n.line == line && n.end_line == end_line) {
+			return true;
+		};
+	};
+	return false;
+};
+
+fn has_edge(g: *graph, from: str, to: str) bool = {
+	for (let i = 0z; i < len(g.edges); i += 1) {
+		if (g.nodes[g.edges[i].from].name == from && g.nodes[g.edges[i].to].name == to) {
+			return true;
+		};
+	};
+	return false;
+};
+
+fn build(path: str, text: str) graph = {
+	let g = new();
+	add_file(&g, path, strings::toutf8(text));
+	link(&g);
+	return g;
+};
+
+@test fn hare_symbols() void = {
+	let g = build("a.ha", "use fmt;\n\n// helper() in a comment is not a use\nexport fn greet(name: str) void = {\n\tfmt::println(helper(name))!;\n\tconst s = \"greet(helper)\";\n};\n\nfn helper(s: str) str = s;\n\ntype point = struct {\n\tx: int,\n};\n\n@test fn t() void = {\n\tgreet(\"x\");\n};\n");
+	defer finish(&g);
+	assert(has_node(&g, "greet", nkind::FN, 3, 6));
+	assert(has_node(&g, "helper", nkind::FN, 8, 8));
+	assert(has_node(&g, "point", nkind::TYPE, 10, 12));
+	assert(has_node(&g, "t", nkind::FN, 14, 16));
+	assert(len(g.nodes) == 4);
+	assert(has_edge(&g, "greet", "helper"));
+	assert(has_edge(&g, "t", "greet"));
+	assert(!has_edge(&g, "helper", "greet"));
+	assert(len(g.edges) == 2);
+};
+
+@test fn rust_symbols() void = {
+	let g = build("a.rs", "pub struct Pt {\n    x: i32,\n}\n\nimpl Pt {\n    pub fn new() -> Pt {\n        Pt { x: helper() }\n    }\n}\n\nfn helper() -> i32 { 1 }\n\nenum E { A, B }\n\nfn gen<T: Clone>(t: T) -> T where T: Copy {\n    t\n}\n");
+	defer finish(&g);
+	assert(has_node(&g, "Pt", nkind::TYPE, 0, 2));
+	assert(has_node(&g, "new", nkind::FN, 5, 7));
+	assert(has_node(&g, "helper", nkind::FN, 10, 10));
+	assert(has_node(&g, "E", nkind::TYPE, 12, 12));
+	assert(has_node(&g, "gen", nkind::FN, 14, 16));
+	assert(has_edge(&g, "new", "helper"));
+	assert(has_edge(&g, "new", "Pt"));
+};
+
+@test fn python_symbols() void = {
+	let g = build("a.py", "class A:\n    def run(self):\n        # helper()\n        return helper(1)\n\n    def stop(self):\n        pass\n\ndef helper(x):\n    return x\n\nA().run()\n");
+	defer finish(&g);
+	assert(has_node(&g, "A", nkind::TYPE, 0, 6));
+	assert(has_node(&g, "run", nkind::FN, 1, 3));
+	assert(has_node(&g, "stop", nkind::FN, 5, 6));
+	assert(has_node(&g, "helper", nkind::FN, 8, 9));
+	assert(has_edge(&g, "run", "helper"));
+	assert(!has_edge(&g, "stop", "helper"));
+};
+
+@test fn go_symbols() void = {
+	let g = build("a.go", "package main\n\ntype S struct {\n\tn int\n}\n\nfunc (s *S) Get() int {\n\treturn helper(s.n)\n}\n\nfunc helper(n int) int { return n }\n");
+	defer finish(&g);
+	assert(has_node(&g, "S", nkind::TYPE, 2, 4));
+	assert(has_node(&g, "Get", nkind::FN, 6, 8));
+	assert(has_node(&g, "helper", nkind::FN, 10, 10));
+	assert(has_edge(&g, "Get", "helper"));
+};
+
+@test fn js_symbols() void = {
+	let g = build("a.js", "function first() {\n  return second(1);\n}\n\nconst second = (x) => {\n  return x;\n};\n\nconst third = y => y + 1;\nclass K {\n  m() { return first(); }\n}\nconst notfn = 5;\n");
+	defer finish(&g);
+	assert(has_node(&g, "first", nkind::FN, 0, 2));
+	assert(has_node(&g, "second", nkind::FN, 4, 6));
+	assert(has_node(&g, "third", nkind::FN, 8, 8));
+	assert(has_node(&g, "K", nkind::TYPE, 9, 11));
+	assert(len(g.nodes) == 4);
+	assert(has_edge(&g, "first", "second"));
+};
+
+@test fn c_symbols() void = {
+	let g = build("a.c", "#include <stdio.h>\n\nstruct node {\n    int v;\n};\n\nstruct node *head;\n\nstatic int helper(int x)\n{\n    return x;\n}\n\nint main(int argc, char **argv) {\n    if (argc) { return helper(1); }\n    printf(\"x\");\n    return 0;\n}\n");
+	defer finish(&g);
+	assert(has_node(&g, "node", nkind::TYPE, 2, 4));
+	assert(has_node(&g, "helper", nkind::FN, 8, 11));
+	assert(has_node(&g, "main", nkind::FN, 13, 17));
+	assert(len(g.nodes) == 3);
+	assert(has_edge(&g, "main", "helper"));
+};
+
+@test fn layout_settles_without_overlap() void = {
+	let g = new();
+	let src: []u8 = [];
+	defer free(src);
+	append(src, strings::toutf8("fn a() void = { b(); c(); };\nfn b() void = { d(); };\nfn c() void = { d(); e(); };\nfn d() void = { };\nfn e() void = { a(); };\nfn f() void = { };\nfn g2() void = { f(); };\n")...)!;
+	add_file(&g, "x.ha", src);
+	add_file(&g, "y.ha", src);
+	defer finish(&g);
+	link(&g);
+	place_new(&g);
+	step(&g, 2000);
+	for (let i = 0z; i < len(g.nodes); i += 1) {
+		const a = &g.nodes[i];
+		assert(a.x == a.x && a.y == a.y);
+		for (let j = i + 1; j < len(g.nodes); j += 1) {
+			const b = &g.nodes[j];
+			const dx = if (a.x > b.x) a.x - b.x else b.x - a.x;
+			const dy = if (a.y > b.y) a.y - b.y else b.y - a.y;
+			assert(dx >= (a.w + b.w) / 2.0f32 - 1.0f32 || dy >= (a.h + b.h) / 2.0f32 - 1.0f32);
+		};
+	};
+	assert(!moving(&g));
+};
+
+@test fn reindex_keeps_positions() void = {
+	let g = build("a.ha", "fn alpha() void = { beta(); };\nfn beta() void = { };\n");
+	defer finish(&g);
+	place_new(&g);
+	step(&g, 200);
+	const ai = match (find_node(&g, "a.ha", "alpha")) {
+	case let i: size =>
+		yield i;
+	case void =>
+		abort("no alpha");
+	};
+	const ax = g.nodes[ai].x;
+	reindex_file(&g, 0, strings::toutf8("fn alpha() void = {\n\tbeta();\n\tgamma();\n};\nfn beta() void = { };\nfn gamma() void = { };\n"));
+	assert(len(g.nodes) == 3);
+	const ai2 = match (find_node(&g, "a.ha", "alpha")) {
+	case let i: size =>
+		yield i;
+	case void =>
+		abort("no alpha");
+	};
+	assert(g.nodes[ai2].x == ax);
+	assert(g.nodes[ai2].end_line == 3);
+	assert(has_edge(&g, "alpha", "gamma"));
+};
+
+@test fn focus_hides_unrelated() void = {
+	let g = build("a.rs", "fn alpha() { beta(); }\nfn beta() {}\nfn gamma() {}\n");
+	defer finish(&g);
+	const ia = find_node(&g, "a.rs", "alpha") as size;
+	focus(&g, ia);
+	assert(shown(&g) == 2);
+	show_all(&g);
+	assert(shown(&g) == 3);
+};
+
