@@ -528,3 +528,308 @@ fn card_at(gv: *gview, sx: f32, sy: f32) (size | void) = {
 	};
 	return;
 };
+
+fn connected(gv: *gview, i: size, j: size) bool = {
+	if (i == j) {
+		return true;
+	};
+	for (let e = 0z; e < len(gv.g.edges); e += 1) {
+		const ed = gv.g.edges[e];
+		if ((ed.from == i && ed.to == j) || (ed.from == j && ed.to == i)) {
+			return true;
+		};
+	};
+	return false;
+};
+
+// ---- text rows (small text of the cards) ----
+
+// A cached row texture for `text`; key identifies the place (node and line) it belongs to.
+fn grow(gv: *gview, ren: *opaque, key: size, text: []u8, lang: *const syntax::lang) *row_cache = {
+	gv.pv.lang = lang;
+	const base = (key * 40503z + 12345z) % ROW_SLOTS;
+	let victim = base;
+	let found = false;
+	for (let k = 0z; k < 4; k += 1) {
+		const sl = (base + k) % ROW_SLOTS;
+		const r = &gv.pv.rows[sl];
+		if (r.valid && r.line == key && bytes::equal(r.text, text)) {
+			return r;
+		};
+		if (!r.valid && !found) {
+			victim = sl;
+			found = true;
+		};
+	};
+	refresh_row(&gv.pv, ren, gv.gfont, victim, key, text, 0);
+	return &gv.pv.rows[victim];
+};
+
+// Draws a row scaled by z; at most max_w pixels wide. col overrides the syntax colors if given.
+fn draw_row_z(
+	ren: *opaque, th: *theme::theme, row: *row_cache,
+	x: f32, y: f32, z: f32, max_w: f32, alpha: f32, col: nullable *theme::rgb,
+) void = {
+	const t = match (row.tex) {
+	case let t: *opaque =>
+		yield t;
+	case null =>
+		return;
+	};
+	const limit = max_w / z;
+	const a8 = (clampf(alpha) * 255.0f32): u8;
+	sdl_set_texture_alpha_mod(t, a8);
+	const n = if (len(row.spans) == 0) 1z else len(row.spans);
+	for (let i = 0z; i < n; i += 1) {
+		let x0 = 0.0f32;
+		let x1 = row.w;
+		let c = th.fg;
+		if (len(row.spans) > 0) {
+			x0 = row.spans[i].x0;
+			x1 = row.spans[i].x1;
+			c = kind_color(th, row.spans[i].kind);
+		};
+		match (col) {
+		case let o: *theme::rgb =>
+			c = *o;
+		case null => void;
+		};
+		if (x1 > limit) {
+			x1 = limit;
+		};
+		if (x1 <= x0) {
+			continue;
+		};
+		sdl_set_texture_color_mod(t, c.r, c.g, c.b);
+		const src = frect { x = x0, y = 0.0f32, w = x1 - x0, h = row.h };
+		const dst = frect { x = x + x0 * z, y = y, w = (x1 - x0) * z, h = row.h * z };
+		sdl_render_texture(ren, t, &src, &dst);
+	};
+};
+
+// ---- edges ----
+
+fn gquad(gv: *gview, x0: f32, y0: f32, x1: f32, y1: f32, hw: f32, col: theme::rgb, a: f32) void = {
+	let dx = x1 - x0;
+	let dy = y1 - y0;
+	const l = math::sqrtf64((dx * dx + dy * dy + 0.0001f32): f64): f32;
+	dx /= l;
+	dy /= l;
+	const nx = -dy * hw;
+	const ny = dx * hw;
+	const base = len(gv.ev): int;
+	const r = (col.r: f32) / 255.0f32;
+	const g = (col.g: f32) / 255.0f32;
+	const b = (col.b: f32) / 255.0f32;
+	append(gv.ev, vertex { x = x0 + nx, y = y0 + ny, r = r, g = g, b = b, a = a, tu = 0.0f32, tv = 0.0f32 })!;
+	append(gv.ev, vertex { x = x0 - nx, y = y0 - ny, r = r, g = g, b = b, a = a, tu = 0.0f32, tv = 0.0f32 })!;
+	append(gv.ev, vertex { x = x1 + nx, y = y1 + ny, r = r, g = g, b = b, a = a, tu = 0.0f32, tv = 0.0f32 })!;
+	append(gv.ev, vertex { x = x1 - nx, y = y1 - ny, r = r, g = g, b = b, a = a, tu = 0.0f32, tv = 0.0f32 })!;
+	append(gv.eidx, [base, base + 1, base + 2, base + 1, base + 3, base + 2]...)!;
+};
+
+fn gtri(gv: *gview, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, col: theme::rgb, a: f32) void = {
+	const base = len(gv.ev): int;
+	const r = (col.r: f32) / 255.0f32;
+	const g = (col.g: f32) / 255.0f32;
+	const b = (col.b: f32) / 255.0f32;
+	append(gv.ev, vertex { x = ax, y = ay, r = r, g = g, b = b, a = a, tu = 0.0f32, tv = 0.0f32 })!;
+	append(gv.ev, vertex { x = bx, y = by, r = r, g = g, b = b, a = a, tu = 0.0f32, tv = 0.0f32 })!;
+	append(gv.ev, vertex { x = cx, y = cy, r = r, g = g, b = b, a = a, tu = 0.0f32, tv = 0.0f32 })!;
+	append(gv.eidx, [base, base + 1, base + 2]...)!;
+};
+
+// Point where the ray from the center of a card towards (tx, ty) leaves the card (screen coordinates).
+fn border_point(cx: f32, cy: f32, hw: f32, hh: f32, tx: f32, ty: f32) (f32, f32) = {
+	const dx = tx - cx;
+	const dy = ty - cy;
+	const adx = if (dx < 0.0f32) -dx else dx;
+	const ady = if (dy < 0.0f32) -dy else dy;
+	if (adx < 0.001f32 && ady < 0.001f32) {
+		return (cx, cy);
+	};
+	let t = 1.0e9f32;
+	if (adx > 0.001f32) {
+		t = hw / adx;
+	};
+	if (ady > 0.001f32 && hh / ady < t) {
+		t = hh / ady;
+	};
+	return (cx + dx * t, cy + dy * t);
+};
+
+fn draw_edges(gv: *gview, th: *theme::theme, ren: *opaque, s: f32) void = {
+	delete(gv.ev[..]);
+	delete(gv.eidx[..]);
+	const z = gv.zoom;
+	const focus = if (gv.has_sel) gv.sel else if (gv.has_hover) gv.hover else 0z;
+	const has_focus = gv.has_sel || gv.has_hover;
+	for (let e = 0z; e < len(gv.g.edges); e += 1) {
+		const ed = gv.g.edges[e];
+		const na = &gv.g.nodes[ed.from];
+		const nb = &gv.g.nodes[ed.to];
+		if (na.hidden || nb.hidden) {
+			continue;
+		};
+		const ax = to_sx(gv, na.x);
+		const ay = to_sy(gv, na.y);
+		const bx = to_sx(gv, nb.x);
+		const by = to_sy(gv, nb.y);
+		// Cull edges that are completely outside of the area.
+		const minx = if (ax < bx) ax else bx;
+		const maxx = if (ax < bx) bx else ax;
+		const miny = if (ay < by) ay else by;
+		const maxy = if (ay < by) by else ay;
+		if (maxx < gv.ax || minx > gv.ax + gv.aw || maxy < gv.ay || miny > gv.ay + gv.ah) {
+			continue;
+		};
+		const hot = has_focus && (ed.from == focus || ed.to == focus);
+		let alpha = 0.30f32;
+		if (has_focus) {
+			alpha = if (hot) 0.95f32 else 0.07f32;
+		};
+		const col = if (hot) th.accent else kind_color(th, if (gv.g.nodes[ed.to].kind == graph::nkind::TYPE) (syntax::kind::TYPE: u8) else (syntax::kind::FUNCTION: u8));
+		const (p0x, p0y) = border_point(ax, ay, na.w * z / 2.0f32 + 3.0f32 * z, na.h * z / 2.0f32 + 3.0f32 * z, bx, by);
+		const (p1x, p1y) = border_point(bx, by, nb.w * z / 2.0f32 + 5.0f32 * z, nb.h * z / 2.0f32 + 5.0f32 * z, ax, ay);
+		const dx = p1x - p0x;
+		const dy = p1y - p0y;
+		const dist = math::sqrtf64((dx * dx + dy * dy + 0.01f32): f64): f32;
+		const bend = (if (ed.from < ed.to) 0.16f32 else -0.16f32) * dist;
+		const mx = (p0x + p1x) / 2.0f32 - dy / dist * bend;
+		const my = (p0y + p1y) / 2.0f32 + dx / dist * bend;
+		let hw = (if (hot) 1.6f32 else 1.0f32) * s * (if (z < 0.5f32) 0.5f32 + z else 1.0f32);
+		if (hw < 0.6f32) {
+			hw = 0.6f32;
+		};
+		let segs = (dist / (26.0f32 * s)): size + 6;
+		if (segs > 40) {
+			segs = 40;
+		};
+		const tx = p1x - mx;
+		const ty = p1y - my;
+		const tl = math::sqrtf64((tx * tx + ty * ty + 0.0001f32): f64): f32;
+		const ah = 12.0f32 * s * (if (z < 0.6f32) 0.6f32 + z * 0.5f32 else 1.0f32);
+		// The curve stops a bit before the arrow tip.
+		let lx = p0x;
+		let ly = p0y;
+		for (let k = 1z; k <= segs; k += 1) {
+			let t = (k: f32) / (segs: f32);
+			const u1 = 1.0f32 - t;
+			let qx = u1 * u1 * p0x + 2.0f32 * u1 * t * mx + t * t * p1x;
+			let qy = u1 * u1 * p0y + 2.0f32 * u1 * t * my + t * t * p1y;
+			if (k == segs) {
+				qx = p1x - tx / tl * ah * 0.8f32;
+				qy = p1y - ty / tl * ah * 0.8f32;
+			};
+			gquad(gv, lx, ly, qx, qy, hw, col, alpha);
+			lx = qx;
+			ly = qy;
+		};
+		// Arrow head.
+		const ux = tx / tl;
+		const uy = ty / tl;
+		const bxx = p1x - ux * ah;
+		const byy = p1y - uy * ah;
+		gtri(gv, p1x, p1y, bxx - uy * ah * 0.45f32, byy + ux * ah * 0.45f32, bxx + uy * ah * 0.45f32, byy - ux * ah * 0.45f32, col, if (alpha < 0.5f32) alpha + 0.2f32 else alpha);
+	};
+	if (len(gv.ev) > 0) {
+		sdl_render_geometry(ren, null, &gv.ev[0], len(gv.ev): int, &gv.eidx[0], len(gv.eidx): int);
+	};
+};
+
+// ---- cards ----
+
+fn base_name(p: str) str = paths::basename(p);
+
+fn draw_card(a: *app, full: *canvas, th: *theme::theme, i: size, dim: bool) void = {
+	const gv = &a.gv;
+	const u = &a.u;
+	const ren = full.ren;
+	const s = gv.scale;
+	const z = gv.zoom;
+	const n = &gv.g.nodes[i];
+	if (n.hidden) {
+		return;
+	}; 
+	const x = to_sx(gv, n.x - n.w / 2.0f32);
+	const y = to_sy(gv, n.y - n.h / 2.0f32);
+	const w = n.w * z;
+	const h = n.h * z;
+	if (x > gv.ax + gv.aw || y > gv.ay + gv.ah || x + w < gv.ax || y + h < gv.ay) {
+		return;
+	};
+	const selected = gv.has_sel && gv.sel == i;
+	const hovered = gv.has_hover && gv.hover == i;
+	const editing = gv.editing && gv.edit_node == i;
+	const kcol = kind_color(th, if (n.kind == graph::nkind::TYPE) (syntax::kind::TYPE: u8) else (syntax::kind::FUNCTION: u8));
+	const k = if (dim) 0.35f32 else 1.0f32;
+	const r = 10.0f32 * s * z;
+
+	rrect(u, ren, x + 3.0f32 * s * z, y + 6.0f32 * s * z, w, h, r, theme::rgb { r = 0, g = 0, b = 0 }, 0.30f32 * k);
+	let edge_a = 0.25f32;
+	if (hovered) {
+		edge_a = 0.6f32;
+	};
+	if (selected) {
+		edge_a = 1.0f32;
+	};
+	const ecol = if (selected) th.accent else kcol;
+	rrect(u, ren, x - 1.5f32 * s * z, y - 1.5f32 * s * z, w + 3.0f32 * s * z, h + 3.0f32 * s * z, r + 1.5f32, ecol, edge_a * k);
+	rrect(u, ren, x, y, w, h, r, panel_color(th, 0.07f32), 0.985f32);
+
+	const hh = (gv.g_lh + 12.0f32 * s) * z;
+	rrect(u, ren, x, y, w, hh, r, kcol, 0.16f32 * k);
+
+	// Details only when the card is big enough to read.
+	if (z < 0.22f32) {
+		return;
+	};
+	const lang = gv.g.files[n.file].lang;
+	const pad = 12.0f32 * s * z;
+	const ty = y + (hh - gv.g_lh * z) / 2.0f32;
+	const inner = w - 2.0f32 * pad;
+	const kind_txt = if (n.kind == graph::nkind::TYPE) "type" else "fn";
+	const kr = grow(gv, ren, i * 16 + 0, strings::toutf8(kind_txt), plain_lang());
+	draw_row_z(ren, th, kr, x + pad, ty, z, inner, 0.95f32 * k, &kcol);
+	const kw = kr.w * z + 8.0f32 * s * z;
+	const nr = grow(gv, ren, i * 16 + 1, strings::toutf8(n.name), plain_lang());
+	draw_row_z(ren, th, nr, x + pad + kw, ty, z, inner - kw, k, &th.fg);
+	// File and line, right aligned if there is room.
+	const label = fmt::asprintf("{}:{}", base_name(gv.g.files[n.file].path), n.line + 1)!;
+	defer free(label);
+	const fr = grow(gv, ren, i * 16 + 2, strings::toutf8(label), plain_lang());
+	const fx = x + w - pad - fr.w * z;
+	if (fx > x + pad + kw + nr.w * z + 14.0f32 * s * z) {
+		const dimc = mix(th.fg, th.bg, 0.55f32);
+		draw_row_z(ren, th, fr, fx, ty, z, fr.w * z + 1.0f32, k, &dimc);
+	};
+	if (n.pinned) {
+		rrect(u, ren, x + w - 9.0f32 * s * z, y + 5.0f32 * s * z, 5.0f32 * s * z, 5.0f32 * s * z, 2.5f32 * s * z, th.accent, 0.9f32 * k);
+	};
+
+	if (editing && gv.ex > 0.5f32) {
+		return;
+	};
+	if (z < 0.42f32) {
+		return;
+	};
+	// Code preview.
+	let ly = y + hh + 6.0f32 * s * z;
+	const card = &gv.cards[i];
+	for (let j = 0z; j < len(card.lines); j += 1) {
+		if (len(card.lines[j]) > 0) {
+			const row = grow(gv, ren, i * 16 + 3 + j, card.lines[j], lang);
+			draw_row_z(ren, th, row, x + pad, ly, z, inner, 0.92f32 * k, null);
+		};
+		ly += gv.g_lh * z;
+	};
+	if (card.more > 0) {
+		const msg = fmt::asprintf("... {} more lines", card.more)!;
+		defer free(msg);
+		const mr = grow(gv, ren, i * 16 + 3 + NLINES, strings::toutf8(msg), plain_lang());
+		const dimc = mix(th.fg, th.bg, 0.5f32);
+		draw_row_z(ren, th, mr, x + pad, ly, z, inner, k, &dimc);
+	};
+};
+
+// Grows the edited card to editor size and back.
