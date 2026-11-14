@@ -1059,3 +1059,159 @@ fn graph_frame(a: *app, full: *canvas, lay: layout, th: *theme::theme, now_ns: u
 	};
 };
 
+
+fn plain_lang() *const syntax::lang = syntax::detect("a.txt");
+
+// ---- node editor ----
+
+fn ted(a: *app) *editor::editor = {
+	if (a.gv.active && a.gv.editing) {
+		return &a.gv.ed;
+	};
+	return &cur(a).ed;
+};
+
+fn tlang(a: *app) *const syntax::lang = {
+	if (a.gv.active && a.gv.editing) {
+		return a.gv.edv.lang;
+	};
+	return a.v.lang;
+};
+
+// Index of the open document for path; opens it in the background (no tab switch) if needed.
+fn doc_for(a: *app, path: str) (size | void) = {
+	const di = find_doc(a, path);
+	if (di < len(a.docs)) {
+		return di;
+	};
+	match (open_editor(path)) {
+	case let e: editor::editor =>
+		append(a.docs, doc { ed = e, path = strings::dup(path)! })!;
+		return len(a.docs) - 1;
+	case void =>
+		return;
+	};
+};
+
+fn edit_open(a: *app, i: size) void = {
+	const gv = &a.gv;
+	if (gv.editing) {
+		edit_close(a, true);
+	};
+	if (i >= len(gv.g.nodes)) {
+		return;
+	};
+	const n = &gv.g.nodes[i];
+	const path = gv.g.files[n.file].path;
+	const text = graph::node_text(&gv.g, i);
+	let copy: []u8 = [];
+	append(copy, text...)!;
+	editor::finish(&gv.ed);
+	gv.ed = editor::new(buffer::from_bytes(copy));
+	view_reset(&gv.edv);
+	view_set_lang(&gv.edv, path);
+	if (len(gv.edit_path) > 0) {
+		free(gv.edit_path);
+	};
+	gv.edit_path = strings::dup(path)!;
+	if (len(gv.edit_name) > 0) {
+		free(gv.edit_name);
+	};
+	gv.edit_name = strings::dup(n.name)!;
+	gv.editing = true;
+	gv.edit_node = i;
+	gv.has_sel = true;
+	gv.sel = i;
+	gv.ex = 0.0f32;
+	graph::reheat(&gv.g);
+};
+
+// Writes the edited text back into the document of its file (one undo step there).
+fn edit_commit(a: *app) void = {
+	const gv = &a.gv;
+	if (!gv.editing || !gv.ed.modified) {
+		return;
+	};
+	const fi = match (graph::find_file(&gv.g, gv.edit_path)) {
+	case let f: size =>
+		yield f;
+	case void =>
+		return;
+	};
+	// The node may have moved in the file while editing: look it up again by name.
+	const ni = match (graph::find_node(&gv.g, gv.edit_path, gv.edit_name)) {
+	case let i: size =>
+		yield i;
+	case void =>
+		return;
+	};
+	const di = match (doc_for(a, gv.edit_path)) {
+	case let d: size =>
+		yield d;
+	case void =>
+		say(a, "Could not open the file to apply the change");
+		return;
+	};
+	const n = gv.g.nodes[ni];
+	const text = buffer::to_bytes(&gv.ed.buf);
+	defer free(text);
+	editor::replace_text(&a.docs[di].ed, n.start, n.end - n.start, text);
+	gv.ed.modified = false;
+	const now = buffer::to_bytes(&a.docs[di].ed.buf);
+	defer free(now);
+	graph::reindex_file(&gv.g, fi, now);
+	build_cards(gv);
+	// Keep the card open on the same symbol if it still exists.
+	match (graph::find_node(&gv.g, gv.edit_path, gv.edit_name)) {
+	case let i: size =>
+		gv.edit_node = i;
+		gv.sel = i;
+		gv.has_sel = true;
+	case void =>
+		gv.editing = false;
+		gv.has_sel = false;
+	};
+};
+
+fn edit_close(a: *app, commit: bool) void = {
+	const gv = &a.gv;
+	if (!gv.editing) {
+		return;
+	};
+	if (commit) {
+		edit_commit(a);
+	};
+	gv.editing = false;
+	graph::reheat(&gv.g);
+	gv.tzoom = gv.zoom;
+	gv.tcx = gv.cx;
+	gv.tcy = gv.cy;
+};
+
+// Restores the card size after editing (called when the animation is over).
+fn restore_sizes(gv: *gview) void = {
+	for (let i = 0z; i < len(gv.cards) && i < len(gv.g.nodes); i += 1) {
+		if (gv.editing && gv.edit_node == i) {
+			continue;
+		};
+		gv.g.nodes[i].w = gv.cards[i].w;
+		gv.g.nodes[i].h = gv.cards[i].h;
+	};
+};
+
+// Opens the selected symbol in a normal tab, with the cursor on its name.
+fn open_in_tab(a: *app, i: size) void = {
+	const gv = &a.gv;
+	if (i >= len(gv.g.nodes)) {
+		return;
+	};
+	edit_close(a, true);
+	const path = gv.g.files[gv.g.nodes[i].file].path;
+	const at = gv.g.nodes[i].name_at;
+	if (!load_document(a, strings::dup(path)!)) {
+		return;
+	};
+	const ed = &cur(a).ed;
+	editor::set_cursor(ed, if (at <= ed.buf.length) at else 0z, false);
+	graph_leave(a);
+};
