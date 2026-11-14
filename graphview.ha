@@ -833,3 +833,229 @@ fn draw_card(a: *app, full: *canvas, th: *theme::theme, i: size, dim: bool) void
 };
 
 // Grows the edited card to editor size and back.
+fn update_edit_size(a: *app, dt: f32) void = {
+	const gv = &a.gv;
+	if (!gv.editing) {
+		gv.ex = anim::approach(gv.ex, 0.0f32, 14.0f32, dt, 0.005f32);
+		return;
+	};
+	const before = gv.ex;
+	gv.ex = anim::approach(gv.ex, 1.0f32, 12.0f32, dt, 0.005f32);
+	const n = &gv.g.nodes[gv.edit_node];
+	const c = &gv.cards[gv.edit_node];
+	let bw = gv.aw * 0.62f32;
+	if (bw < 520.0f32 * gv.scale) {
+		bw = 520.0f32 * gv.scale;
+	};
+	if (bw > 980.0f32 * gv.scale) {
+		bw = 980.0f32 * gv.scale;
+	};
+	const hh = gv.g_lh + 12.0f32 * gv.scale;
+	const elh = ttf_get_font_line_skip(a.efont): f32;
+	let lines = buffer::line_count(&gv.ed.buf);
+	if (lines < 6) {
+		lines = 6;
+	};
+	let bh = hh + 14.0f32 * gv.scale + (lines: f32) * elh + 16.0f32 * gv.scale;
+	const maxh = gv.ah - 60.0f32 * gv.scale;
+	if (bh > maxh) {
+		bh = maxh;
+	};
+	if (bh < c.h) {
+		bh = c.h;
+	};
+	const e = anim::ease_out(gv.ex);
+	n.w = c.w + (bw - c.w) * e;
+	n.h = c.h + (bh - c.h) * e;
+	if (gv.ex != before) {
+		graph::reheat(&gv.g);
+	};
+	// The camera follows the edited card at 1:1.
+	gv.tzoom = 1.0f32;
+	gv.tcx = n.x;
+	gv.tcy = n.y;
+};
+
+fn draw_overlay(a: *app, full: *canvas, th: *theme::theme) void = {
+	const gv = &a.gv;
+	const u = &a.u;
+	const s = gv.scale;
+	const ren = full.ren;
+	const bh = 30.0f32 * s;
+	const y = gv.ay + 12.0f32 * s;
+
+	// Title chip, top left.
+	let links = 0z;
+	for (let e = 0z; e < len(gv.g.edges); e += 1) {
+		if (!gv.g.nodes[gv.g.edges[e].from].hidden && !gv.g.nodes[gv.g.edges[e].to].hidden) {
+			links += 1;
+		};
+	};
+	const info = fmt::asprintf("{} nodes  {} links", graph::shown(&gv.g), links)!;
+	defer free(info);
+	const iw = text_w(u, full, info) + 28.0f32 * s;
+	rrect(u, ren, gv.ax + 12.0f32 * s, y, iw, bh, 9.0f32 * s, panel_color(th, 0.10f32), 0.92f32);
+	draw_text(u, full, info, gv.ax + 26.0f32 * s, y + (bh - full.lh) / 2.0f32, th.fg, 0.95f32);
+
+	// Buttons, top right. If there is no room next to the chip, the least important ones go.
+	let labels: [6]str = ["Refresh", "Re-layout", "Fit", "Focus", "Open in tab", "Edit"];
+	if (gv.focused) {
+		labels[3] = "Show all";
+	};
+	let acts: [6]action = [action::GRAPH_REFRESH, action::GRAPH_RELAYOUT, action::GRAPH_FIT, action::GRAPH_FOCUS, action::GRAPH_OPEN, action::GRAPH_EDIT];
+	let shown: [6]bool = [true...];
+	let need = 0.0f32;
+	for (let i = 0z; i < 6; i += 1) {
+		if (i >= 3 && !gv.has_sel && !(i == 3 && gv.focused)) {
+			shown[i] = false;
+			continue;
+		};
+		need += text_w(u, full, labels[i]) + 34.0f32 * s;
+	};
+	const room = gv.aw - iw - 36.0f32 * s;
+	for (let i = 0z; i < 3 && need > room; i += 1) {
+		if (shown[i]) {
+			need -= text_w(u, full, labels[i]) + 34.0f32 * s;
+			shown[i] = false;
+		};
+	};
+	let x = gv.ax + gv.aw - 12.0f32 * s;
+	for (let i = 0z; i < 6; i += 1) {
+		if (!shown[i]) {
+			continue;
+		};
+		const w = text_w(u, full, labels[i]) + 28.0f32 * s;
+		x -= w;
+		text_button(u, full, th, labels[i], acts[i], x, y, w, bh, 1.0f32);
+		x -= 6.0f32 * s;
+	};
+
+	if (len(gv.g.nodes) == 0) {
+		const msg = "No functions or types found in this project";
+		const w = text_w(u, full, msg);
+		draw_text(u, full, msg, gv.ax + (gv.aw - w) / 2.0f32, gv.ay + gv.ah / 2.0f32, mix(th.fg, th.bg, 0.4f32), 1.0f32);
+	};
+	// Hint, bottom center.
+	if (!gv.editing) {
+		const hint = "drag: pan / move   wheel: zoom   double-click: edit   Space: focus   Ctrl+Enter: open in tab   Esc: back";
+		const w = text_w(u, full, hint);
+		if (w < gv.aw - 40.0f32 * s) {
+			draw_text(u, full, hint, gv.ax + (gv.aw - w) / 2.0f32, gv.ay + gv.ah - bh, mix(th.fg, th.bg, 0.55f32), 0.9f32);
+		};
+	};
+};
+
+// Draws the graph into the editor rectangle.
+fn graph_frame(a: *app, full: *canvas, lay: layout, th: *theme::theme, now_ns: u64, idle_ms: u64, dt: f32) pace = {
+	const gv = &a.gv;
+	const ren = full.ren;
+	gv.ax = lay.x;
+	gv.ay = lay.y;
+	gv.aw = lay.w;
+	gv.ah = lay.h;
+	gv.scale = a.scale;
+	const u = &a.u;
+
+	// Simulation and camera.
+	update_edit_size(a, dt);
+	let moving = false;
+	if (graph::moving(&gv.g)) {
+		graph::step(&gv.g, if (len(gv.g.nodes) > 250) 1z else 2z);
+		moving = true;
+		if (gv.autofit && !gv.editing) {
+			fit_camera(gv);
+		};
+	};
+	if (gv.drag == drag_kind::NONE || gv.drag == drag_kind::TEXT) {
+		const pz = gv.zoom;
+		const px = gv.cx;
+		const py = gv.cy;
+		gv.zoom = anim::approach(gv.zoom, gv.tzoom, 10.0f32, dt, 0.002f32);
+		gv.cx = anim::approach(gv.cx, gv.tcx, 10.0f32, dt, 0.5f32);
+		gv.cy = anim::approach(gv.cy, gv.tcy, 10.0f32, dt, 0.5f32);
+		if (gv.zoom != pz || gv.cx != px || gv.cy != py) {
+			moving = true;
+		};
+	};
+
+	// Hover.
+	gv.has_hover = false;
+	if (gv.drag == drag_kind::NONE && !ui_modal(u) && in_area(gv, u.mx, u.my) && hit_at(u, u.mx, u.my) is void) {
+		match (card_at(gv, u.mx, u.my)) {
+		case let i: size =>
+			gv.has_hover = true;
+			gv.hover = i;
+		case void => void;
+		};
+	};
+
+	const clip = irect { x = gv.ax: int, y = gv.ay: int, w = gv.aw: int, h = gv.ah: int };
+	sdl_set_render_clip_rect(ren, &clip);
+
+	// Dotted grid.
+	const step_w = 64.0f32 * gv.scale;
+	let gs = step_w * gv.zoom;
+	let mult = 1.0f32;
+	for (gs < 22.0f32) {
+		gs *= 2.0f32;
+		mult *= 2.0f32;
+	};
+	const dot = 1.6f32 * gv.scale;
+	const gx0 = to_sx(gv, 0.0f32);
+	const gy0 = to_sy(gv, 0.0f32);
+	let sx = gx0 - math::floorf64(((gx0 - gv.ax) / gs): f64): f32 * gs;
+	for (sx < gv.ax + gv.aw) {
+		let sy = gy0 - math::floorf64(((gy0 - gv.ay) / gs): f64): f32 * gs;
+		for (sy < gv.ay + gv.ah) {
+			fill(ren, sx - dot / 2.0f32, sy - dot / 2.0f32, dot, dot, th.fg, 0.10f32);
+			sy += gs;
+		};
+		sx += gs;
+	};
+
+	draw_edges(gv, th, ren, gv.scale);
+
+	// Cards: the dimmed ones first, the focused ones on top.
+	const focus_has = gv.has_sel || gv.has_hover;
+	const focus = if (gv.has_sel) gv.sel else gv.hover;
+	for (let i = 0z; i < len(gv.g.nodes); i += 1) {
+		if (gv.has_sel && gv.sel == i) {
+			continue;
+		};
+		if (gv.editing && gv.edit_node == i) {
+			continue;
+		};
+		const dim = focus_has && !connected(gv, focus, i);
+		draw_card(a, full, th, i, dim);
+	};
+	if (gv.has_sel && !(gv.editing && gv.edit_node == gv.sel)) {
+		draw_card(a, full, th, gv.sel, false);
+	};
+	let ed_pace = pace { animating = false, wake_ms = 1000 };
+	if (gv.editing) {
+		draw_card(a, full, th, gv.edit_node, false);
+		const n = &gv.g.nodes[gv.edit_node];
+		const hh = gv.g_lh + 12.0f32 * gv.scale;
+		const x = to_sx(gv, n.x - n.w / 2.0f32) + 6.0f32 * gv.scale;
+		const y = to_sy(gv, n.y - n.h / 2.0f32) + hh + 4.0f32 * gv.scale;
+		const w = n.w * gv.zoom - 12.0f32 * gv.scale;
+		const h = n.h * gv.zoom - hh - 10.0f32 * gv.scale;
+		if (gv.ex > 0.6f32 && w > 80.0f32 && h > 40.0f32) {
+			gv.edcv = canvas {
+				ren = ren, font = a.efont, ox = x, oy = y, w = w, h = h,
+				lh = ttf_get_font_line_skip(a.efont): f32, scale = gv.scale,
+			};
+			rrect(u, ren, x, y, w, h, 8.0f32 * gv.scale, mix(th.bg, th.fg, 0.03f32), 0.98f32);
+			ed_pace = view_frame(&gv.edv, &gv.edcv, &gv.ed, th, now_ns, idle_ms);
+			sdl_set_render_clip_rect(ren, &clip);
+		};
+	};
+	sdl_set_render_clip_rect(ren, null);
+
+	draw_overlay(a, full, th);
+	return pace {
+		animating = moving || ed_pace.animating || gv.ex > 0.0f32 && gv.ex < 0.995f32 && gv.editing,
+		wake_ms = ed_pace.wake_ms,
+	};
+};
+
