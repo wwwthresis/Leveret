@@ -24,6 +24,19 @@ to pick your own: `LEVERET_FONT=/path/to/font.ttf`.
 - Ctrl+F opens the find bar (smart case: lowercase query ignores case). Enter / Shift+Enter or F3 move between matches,
   all matches are highlighted, Esc closes. A selected single line becomes the query.
 
+## Code graph (live map)
+Toolbar button **Graph** or Ctrl+Shift+G switches the editor area to an infinite canvas with the project drawn as a graph.
+- Every function and type (Hare, Rust, Go, Python, JavaScript/TypeScript, C/C++, Java, Lua, Shell) is a card with its first lines of code, file and line.
+  Arrows point from the code that uses a symbol to the symbol it uses. Unsaved edits in open tabs are included.
+- The layout is a live force simulation: cards avoid each other, files form clusters, busy nodes pull less. Drag a card to pin it where you want it.
+- Navigation: drag empty space (or the middle/right button) to pan, wheel to zoom, F fit, R re-layout, Refresh rescans the folder.
+- Select a card to light up its links, press **Space** (Focus) to show only it and its neighbours, Space again shows everything.
+- **Edit inside the graph**: double click a card (or select it and press Enter) - it grows into a real editor with highlighting and all editing commands.
+  Esc or a click outside writes the change into the file's tab (one undo step there, the tab is marked modified); Ctrl+S saves the file.
+  Ctrl+Enter or "Open in tab" jumps to the symbol in a normal tab. Esc leaves the graph.
+- Limits: 300 files, 700 symbols, files up to 400 KB. Links are found by name (a symbol mentioned in code, not in comments or strings), so
+  same-named symbols in different files are linked too. Web endpoints/routes are not detected yet.
+
 ## Syntax highlighting
 Table-driven lexer (module `syntax`), picked by file extension: Hare, Rust, C, C++, Go, Python,
 JavaScript, TypeScript, Java, JSON, TOML/INI, YAML, Shell, Lua, SQL, HTML/XML, CSS, Markdown.
