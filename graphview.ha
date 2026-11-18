@@ -1215,3 +1215,271 @@ fn open_in_tab(a: *app, i: size) void = {
 	editor::set_cursor(ed, if (at <= ed.buf.length) at else 0z, false);
 	graph_leave(a);
 };
+
+// ---- input ----
+
+fn graph_toggle(a: *app) void = {
+	if (a.gv.active) {
+		graph_leave(a);
+	} else {
+		graph_enter(a);
+	};
+};
+
+fn graph_action(a: *app, act: action) void = {
+	const gv = &a.gv;
+	switch (act) {
+	case action::GRAPH =>
+		graph_toggle(a);
+	case action::GRAPH_FIT =>
+		edit_close(a, true);
+		gv.autofit = true;
+		fit_camera(gv);
+	case action::GRAPH_RELAYOUT =>
+		edit_close(a, true);
+		for (let i = 0z; i < len(gv.g.nodes); i += 1) {
+			gv.g.nodes[i].pinned = false;
+			gv.g.nodes[i].placed = false;
+		};
+		graph::place_new(&gv.g);
+		graph::reheat(&gv.g);
+		fit_camera(gv);
+	case action::GRAPH_REFRESH =>
+		graph_build(a);
+	case action::GRAPH_FOCUS =>
+		edit_close(a, true);
+		if (gv.focused) {
+			graph::show_all(&gv.g);
+			gv.focused = false;
+		} else if (gv.has_sel) {
+			graph::focus(&gv.g, gv.sel);
+			gv.focused = true;
+		};
+		gv.autofit = true;
+		fit_camera(gv);
+	case action::GRAPH_OPEN =>
+		if (gv.has_sel) {
+			open_in_tab(a, gv.sel);
+		};
+	case action::GRAPH_EDIT =>
+		if (gv.has_sel) {
+			edit_open(a, gv.sel);
+		};
+	case => void;
+	};
+};
+
+// Keys in graph mode.
+fn graph_key(a: *app, k: key_event) bool = {
+	const gv = &a.gv;
+	const ctrl = (k.mods & KMOD_CTRL) != 0;
+	if (k.key == SDLK_ESCAPE) {
+		if (gv.editing) {
+			edit_close(a, true);
+		} else if (gv.has_sel) {
+			gv.has_sel = false;
+		} else {
+			graph_leave(a);
+		};
+		return true;
+	};
+	if (ctrl && is_letter(k.key, SDLK_S) && gv.editing) {
+		edit_commit(a);
+		if (doc_for(a, gv.edit_path) is size) {
+			const di = find_doc(a, gv.edit_path);
+			if (di < len(a.docs) && save(&a.docs[di].ed, a.docs[di].path)) {
+				say(a, "Saved");
+			};
+		};
+		return true;
+	};
+	if (ctrl && k.key == SDLK_RETURN) {
+		if (gv.has_sel) {
+			open_in_tab(a, gv.sel);
+		};
+		return true;
+	};
+	if (gv.editing) {
+		return false;
+	};
+	if (!ctrl && k.key == SDLK_RETURN && gv.has_sel) {
+		edit_open(a, gv.sel);
+		return true;
+	};
+	if (!ctrl && k.key == SDLK_SPACE) {
+		graph_action(a, action::GRAPH_FOCUS);
+		return true;
+	};
+	if (!ctrl && is_letter(k.key, SDLK_F)) {
+		graph_action(a, action::GRAPH_FIT);
+		return true;
+	};
+	if (!ctrl && is_letter(k.key, SDLK_R)) {
+		graph_action(a, action::GRAPH_RELAYOUT);
+		return true;
+	};
+	if (!ctrl && (k.key == SDLK_EQUALS || k.key == SDLK_PLUS)) {
+		zoom_graph(gv, 1.25f32, gv.ax + gv.aw / 2.0f32, gv.ay + gv.ah / 2.0f32);
+		return true;
+	};
+	if (!ctrl && k.key == SDLK_MINUS) {
+		zoom_graph(gv, 0.8f32, gv.ax + gv.aw / 2.0f32, gv.ay + gv.ah / 2.0f32);
+		return true;
+	};
+	return false;
+};
+
+// Zooms around a screen point; the camera glides there.
+fn zoom_graph(gv: *gview, f: f32, sx: f32, sy: f32) void = {
+	let z = gv.tzoom * f;
+	if (z < MIN_ZOOM) {
+		z = MIN_ZOOM;
+	};
+	if (z > MAX_ZOOM) {
+		z = MAX_ZOOM;
+	};
+	// Keep the world point under the cursor fixed (computed for the target camera).
+	const wx = (sx - gv.ax - gv.aw / 2.0f32) / gv.tzoom + gv.tcx;
+	const wy = (sy - gv.ay - gv.ah / 2.0f32) / gv.tzoom + gv.tcy;
+	gv.tzoom = z;
+	gv.tcx = wx - (sx - gv.ax - gv.aw / 2.0f32) / z;
+	gv.tcy = wy - (sy - gv.ay - gv.ah / 2.0f32) / z;
+};
+
+fn graph_wheel(a: *app, dy: f32, ctrl: bool) void = {
+	const gv = &a.gv;
+	gv.autofit = false;
+	if (gv.editing) {
+		const n = &gv.g.nodes[gv.edit_node];
+		const x0 = to_sx(gv, n.x - n.w / 2.0f32);
+		const y0 = to_sy(gv, n.y - n.h / 2.0f32);
+		if (a.u.mx >= x0 && a.u.mx < x0 + n.w * gv.zoom && a.u.my >= y0 && a.u.my < y0 + n.h * gv.zoom) {
+			view_wheel(&gv.edv, 0.0f32, dy, gv.edcv.lh);
+			return;
+		};
+	};
+	void;
+	let f = 1.15f32;
+	if (dy < 0.0f32) {
+		f = 1.0f32 / 1.15f32;
+	};
+	zoom_graph(gv, f, a.u.mx, a.u.my);
+	if (ctrl) {
+		void;
+	};
+};
+
+// Is the point inside the code area of the edited card?
+fn in_editor_card(gv: *gview, x: f32, y: f32) bool = {
+	if (!gv.editing) {
+		return false;
+	};
+	const n = &gv.g.nodes[gv.edit_node];
+	const x0 = to_sx(gv, n.x - n.w / 2.0f32);
+	const y0 = to_sy(gv, n.y - n.h / 2.0f32);
+	const hh = (gv.g_lh + 12.0f32 * gv.scale) * gv.zoom;
+	return x >= x0 && x < x0 + n.w * gv.zoom && y >= y0 + hh && y < y0 + n.h * gv.zoom;
+};
+
+fn graph_down(a: *app, x: f32, y: f32, clicks: u8, button: u8) void = {
+	const gv = &a.gv;
+	gv.autofit = false;
+	a.last_input = sdl_get_ticks();
+	if (button != 1) {
+		gv.drag = drag_kind::PAN;
+		gv.last_x = x;
+		gv.last_y = y;
+		return;
+	};
+	if (in_editor_card(gv, x, y) && gv.edcv.w > 1.0f32) {
+		const pos = view_hit(&gv.edv, &gv.edcv, &gv.ed, x, y);
+		if (clicks >= 3) {
+			editor::select_line(&gv.ed, pos);
+		} else if (clicks == 2) {
+			editor::select_word(&gv.ed, pos);
+		} else {
+			editor::set_cursor(&gv.ed, pos, (sdl_get_mod_state() & KMOD_SHIFT) != 0);
+			gv.drag = drag_kind::TEXT;
+		};
+		return;
+	};
+	match (card_at(gv, x, y)) {
+	case let i: size =>
+		if (gv.editing && gv.edit_node != i) {
+			edit_close(a, true);
+		};
+		if (clicks >= 2) {
+			edit_open(a, i);
+			return;
+		};
+		gv.has_sel = true;
+		gv.sel = i;
+		gv.drag = drag_kind::NODE;
+		gv.drag_node = i;
+		gv.grab_x = to_wx(gv, x) - gv.g.nodes[i].x;
+		gv.grab_y = to_wy(gv, y) - gv.g.nodes[i].y;
+		gv.moved = false;
+	case void =>
+		if (gv.editing) {
+			edit_close(a, true);
+		};
+		gv.has_sel = false;
+		gv.drag = drag_kind::PAN;
+		gv.last_x = x;
+		gv.last_y = y;
+	};
+};
+
+fn graph_move(a: *app, x: f32, y: f32) void = {
+	const gv = &a.gv;
+	switch (gv.drag) {
+	case drag_kind::PAN =>
+		const dx = (x - gv.last_x) / gv.zoom;
+		const dy = (y - gv.last_y) / gv.zoom;
+		gv.cx -= dx;
+		gv.cy -= dy;
+		gv.tcx = gv.cx;
+		gv.tcy = gv.cy;
+		gv.tzoom = gv.zoom;
+		gv.last_x = x;
+		gv.last_y = y;
+	case drag_kind::NODE =>
+		const n = &gv.g.nodes[gv.drag_node];
+		n.x = to_wx(gv, x) - gv.grab_x;
+		n.y = to_wy(gv, y) - gv.grab_y;
+		n.vx = 0.0f32;
+		n.vy = 0.0f32;
+		n.pinned = true;
+		gv.moved = true;
+		graph::reheat(&gv.g);
+	case drag_kind::TEXT =>
+		if (gv.editing) {
+			const pos = view_hit(&gv.edv, &gv.edcv, &gv.ed, x, y);
+			editor::set_cursor(&gv.ed, pos, true);
+			a.last_input = sdl_get_ticks();
+		};
+	case => void;
+	};
+};
+
+fn graph_up(a: *app) void = {
+	a.gv.drag = drag_kind::NONE;
+};
+
+// Mouse cursor shape for the graph, given what the interface would use.
+fn graph_cursor(a: *app, base: u32) u32 = {
+	const gv = &a.gv;
+	if (base != CURSOR_TEXT) {
+		return base;
+	};
+	if (gv.drag == drag_kind::PAN || gv.drag == drag_kind::NODE) {
+		return 9;
+	};
+	if (in_editor_card(gv, a.u.mx, a.u.my)) {
+		return CURSOR_TEXT;
+	};
+	if (gv.has_hover) {
+		return CURSOR_POINTER;
+	};
+	return CURSOR_DEFAULT;
+};
