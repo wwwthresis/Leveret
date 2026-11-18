@@ -111,6 +111,7 @@ fn open_font(path: str, pt: f32) nullable *opaque = {
 };
 
 def FONT_PT: f32 = 22.0;
+def GRAPH_PT: f32 = 15.0;
 def ZOOM_STEP: f32 = 2.0;
 def ZOOM_MIN: f32 = 10.0;
 def ZOOM_MAX: f32 = 64.0;
@@ -155,6 +156,7 @@ type app = struct {
 	fs_cur: size,
 	fs_anchor: size,
 	fs_sig: size,
+	gv: gview,
 };
 
 fn set_str(dst: *str, value: str) void = {
@@ -239,6 +241,9 @@ fn switch_tab(a: *app, i: size) void = {
 		return;
 	};
 	a.active = i;
+	if (a.gv.active) {
+		graph_leave(a);
+	};
 	a.close_armed = len(a.docs);
 	a.quit_armed = false;
 	view_reset(&a.v);
@@ -709,6 +714,9 @@ fn run_action(a: *app, act: action) void = {
 		find_go(a, false, false);
 	case action::FIND_CLOSE =>
 		ui_close_find(&a.u);
+	case action::GRAPH, action::GRAPH_FIT, action::GRAPH_RELAYOUT, action::GRAPH_REFRESH,
+		action::GRAPH_OPEN, action::GRAPH_EDIT, action::GRAPH_FOCUS =>
+		graph_action(a, act);
 	case => void;
 	};
 };
@@ -912,16 +920,16 @@ fn prompt_key(a: *app, k: key_event) void = {
 // ---- language-aware editing commands ----
 
 fn do_comment(a: *app) void = {
-	const (open, close) = syntax::comment_markers(a.v.lang);
-	if (!editor::toggle_comment(&cur(a).ed, open, close)) {
+	const (open, close) = syntax::comment_markers(tlang(a));
+	if (!editor::toggle_comment(ted(a), open, close)) {
 		say(a, "This language has no comment syntax");
 	};
 };
 
 // Tab indents a multi-line selection and inserts one unit otherwise; Shift+Tab removes one unit.
 fn do_tab(a: *app, shift: bool) void = {
-	const ed = &cur(a).ed;
-	const unit = syntax::indent_unit(a.v.lang);
+	const ed = ted(a);
+	const unit = syntax::indent_unit(tlang(a));
 	if (shift) {
 		editor::dedent_lines(ed, unit);
 		return;
@@ -935,11 +943,11 @@ fn do_tab(a: *app, shift: bool) void = {
 };
 
 fn do_newline(a: *app) void = {
-	editor::newline_indent(&cur(a).ed, syntax::indent_unit(a.v.lang), syntax::colon_opens_block(a.v.lang));
+	editor::newline_indent(ted(a), syntax::indent_unit(tlang(a)), syntax::colon_opens_block(tlang(a)));
 };
 
 fn type_text(a: *app, text: []u8) void = {
-	editor::type_char(&cur(a).ed, text, syntax::indent_unit(a.v.lang), syntax::quotes(a.v.lang));
+	editor::type_char(ted(a), text, syntax::indent_unit(tlang(a)), syntax::quotes(tlang(a)));
 };
 
 fn handle_key(a: *app, k: key_event, page: size) void = {
@@ -1005,6 +1013,25 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 	};
 	const ctrl = (k.mods & KMOD_CTRL) != 0;
 	const shift = (k.mods & KMOD_SHIFT) != 0;
+	if (ctrl && shift && is_letter(k.key, SDLK_G)) {
+		graph_toggle(a);
+		return;
+	};
+	if (a.gv.active) {
+		if (graph_key(a, k)) {
+			return;
+		};
+		if (!a.gv.editing) {
+			// Without an open node there is nothing to type into: only global shortcuts remain.
+			const edits = ctrl && (is_letter(k.key, SDLK_Z) || is_letter(k.key, SDLK_Y) || is_letter(k.key, SDLK_X)
+				|| is_letter(k.key, SDLK_V) || is_letter(k.key, SDLK_D) || is_letter(k.key, SDLK_H)
+				|| is_letter(k.key, SDLK_A) || is_letter(k.key, SDLK_G) || is_letter(k.key, SDLK_F)
+				|| k.key == SDLK_SLASH);
+			if (edits || (!ctrl && k.key != SDLK_F1 && k.key != SDLK_F2)) {
+				return;
+			};
+		};
+	};
 	if (k.key == SDLK_F1) {
 		a.u.about = true;
 	} else if (k.key == SDLK_F2) {
@@ -1034,17 +1061,17 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 	} else if (ctrl && k.key == SDLK_SLASH) {
 		do_comment(a);
 	} else if (ctrl && is_letter(k.key, SDLK_D)) {
-		editor::duplicate(&cur(a).ed);
+		editor::duplicate(ted(a));
 	} else if (ctrl && is_letter(k.key, SDLK_G)) {
 		run_action(a, action::GOTO_LINE);
 	} else if ((k.mods & KMOD_ALT) != 0 && (k.key == SDLK_UP || k.key == SDLK_DOWN)) {
-		editor::move_lines(&cur(a).ed, k.key == SDLK_UP);
+		editor::move_lines(ted(a), k.key == SDLK_UP);
 	} else if (!ctrl && k.key == SDLK_TAB) {
 		do_tab(a, shift);
 	} else if (!ctrl && k.key == SDLK_RETURN) {
 		do_newline(a);
 	} else if (!ctrl && k.key == SDLK_BACKSPACE) {
-		editor::backspace_smart(&cur(a).ed);
+		editor::backspace_smart(ted(a));
 	} else if (ctrl && is_letter(k.key, SDLK_T)) {
 		new_tab(a);
 	} else if (ctrl && is_letter(k.key, SDLK_W)) {
@@ -1058,24 +1085,24 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 	} else if (ctrl && is_letter(k.key, SDLK_B)) {
 		a.u.sb_open = !a.u.sb_open;
 	} else if (ctrl && is_letter(k.key, SDLK_A)) {
-		editor::select_all(&cur(a).ed);
+		editor::select_all(ted(a));
 	} else if (ctrl && is_letter(k.key, SDLK_C)) {
-		copy_selection(&cur(a).ed);
+		copy_selection(ted(a));
 	} else if (ctrl && is_letter(k.key, SDLK_X)) {
-		copy_selection(&cur(a).ed);
-		editor::delete_selection(&cur(a).ed);
+		copy_selection(ted(a));
+		editor::delete_selection(ted(a));
 	} else if (ctrl && is_letter(k.key, SDLK_V)) {
-		paste(&cur(a).ed);
+		paste(ted(a));
 	} else if (ctrl && is_letter(k.key, SDLK_Z)) {
 		if (shift) {
-			editor::redo(&cur(a).ed);
+			editor::redo(ted(a));
 		} else {
-			editor::undo(&cur(a).ed);
+			editor::undo(ted(a));
 		};
 	} else if (ctrl && is_letter(k.key, SDLK_Y)) {
-		editor::redo(&cur(a).ed);
+		editor::redo(ted(a));
 	} else {
-		apply_key(&cur(a).ed, k.key, shift, page);
+		apply_key(ted(a), k.key, shift, page);
 	};
 };
 
@@ -1195,6 +1222,13 @@ export fn main() void = {
 		fmt::fatal("could not open the font");
 	};
 
+	const gfont = match (open_font(fontpath, GRAPH_PT * scale)) {
+	case let f: *opaque =>
+		yield f;
+	case null =>
+		fmt::fatal("could not open the font");
+	};
+
 	const page0 = canvas {
 		ren = ren, font = font, ox = 0.0, oy = 0.0, w = 0.0, h = 0.0, lh = 1.0, scale = 1.0,
 	};
@@ -1225,6 +1259,7 @@ export fn main() void = {
 		fs_cur = 0,
 		fs_anchor = 0,
 		fs_sig = 0,
+		gv = gview_new(gfont, scale),
 	};
 	append(a.docs, doc { ed = ed, path = "" })!;
 	a.close_armed = len(a.docs);
@@ -1282,7 +1317,7 @@ export fn main() void = {
 			w = (cw: f32) - a.u.sb_cur, h = (ch: f32) - (TOOLBAR_H + STATUS_H) * a.scale,
 			lh = lh, scale = a.scale,
 		};
-		const page = visible_rows(&page_cv);
+		const page = visible_rows(&page_cv, MARGIN_Y);
 
 		let ev = wait_event(&q, timeout);
 		for (true) {
@@ -1292,6 +1327,7 @@ export fn main() void = {
 					break;
 				};
 				if (s == signal::QUIT) {
+					edit_close(&a, true);
 					if (any_modified(&a) && !a.quit_armed) {
 						// The first close with unsaved changes only warns.
 						a.quit_armed = true;
@@ -1300,7 +1336,9 @@ export fn main() void = {
 					};
 				};
 			case let w: wheel_event =>
-				if ((sdl_get_mod_state() & KMOD_CTRL) != 0 && a.u.mx > a.u.sb_cur) {
+				if (a.gv.active && a.u.mx > a.u.sb_cur && !ui_modal(&a.u)) {
+					graph_wheel(&a, w.dy, (sdl_get_mod_state() & KMOD_CTRL) != 0);
+				} else if ((sdl_get_mod_state() & KMOD_CTRL) != 0 && a.u.mx > a.u.sb_cur) {
 					if (w.dy > 0.0f32) {
 						zoom_by(&a, ZOOM_STEP);
 					} else if (w.dy < 0.0f32) {
@@ -1314,21 +1352,31 @@ export fn main() void = {
 				const myp = m.y * ratio;
 				if (m.kind == 0) {
 					ui_mouse_move(&a.u, mxp, myp, a.scale, cw: f32);
+					if (a.gv.drag != drag_kind::NONE) {
+						graph_move(&a, mxp, myp);
+					};
 					if (a.dragging_text) {
 						const pos = view_hit(&a.v, &a.ecv, &cur(&a).ed, mxp, myp);
 						editor::set_cursor(&cur(&a).ed, pos, true);
 						a.last_input = sdl_get_ticks();
 					};
+				} else if (m.kind == 1 && m.button != 1 && a.gv.active && !ui_modal(&a.u) && in_area(&a.gv, mxp, myp)) {
+					graph_down(&a, mxp, myp, m.clicks, m.button);
 				} else if (m.kind == 1 && m.button == 1) {
 					const act = ui_mouse_down(&a.u, mxp, myp);
 					if (act == action::EDITOR) {
-						editor_click(&a, mxp, myp, m.clicks);
+						if (a.gv.active) {
+							graph_down(&a, mxp, myp, m.clicks, 1);
+						} else {
+							editor_click(&a, mxp, myp, m.clicks);
+						};
 					} else {
 						run_action(&a, act);
 					};
 				} else if (m.kind == 2) {
 					ui_mouse_up(&a.u);
 					a.dragging_text = false;
+					graph_up(&a);
 				};
 			case let t: text_event =>
 				a.last_input = sdl_get_ticks();
@@ -1340,7 +1388,7 @@ export fn main() void = {
 					if (in_query(&a)) {
 						find_go(&a, true, true);
 					};
-				} else if (!a.u.about) {
+				} else if (!a.u.about && (!a.gv.active || a.gv.editing)) {
 					type_text(&a, t.text);
 				};
 			case let k: key_event =>
@@ -1366,6 +1414,19 @@ export fn main() void = {
 					case let ef: *opaque =>
 						ttf_close_font(a.efont);
 						a.efont = ef;
+					case null => void;
+					};
+					match (open_font(a.fontpath, GRAPH_PT * ns)) {
+					case let gf: *opaque =>
+						ttf_close_font(a.gv.gfont);
+						a.gv.gfont = gf;
+						a.gv.g_lh = ttf_get_font_line_skip(gf): f32;
+						a.gv.scale = ns;
+						view_invalidate(&a.gv.pv);
+						view_invalidate(&a.gv.edv);
+						if (a.gv.built) {
+							build_cards(&a.gv);
+						};
 					case null => void;
 					};
 					a.scale = ns;
@@ -1445,14 +1506,24 @@ export fn main() void = {
 			const none: []u8 = [];
 			view_set_find(&a.v, none);
 		};
-		p = view_frame(&a.v, &ecv, &cur(&a).ed, &a.th, now_ns, idle);
+		if (a.gv.active) {
+			p = graph_frame(&a, &full, lay, &a.th, now_ns, idle, dt);
+		} else {
+			p = view_frame(&a.v, &ecv, &cur(&a).ed, &a.th, now_ns, idle);
+		};
 		ui_busy = ui_draw(&a.u, &full, &a.th, a.v.mascot, a.v.mascot_aspect, idle);
 		// After drawing: the hit list of this frame is complete only now.
-		apply_cursor(&a, ui_cursor_kind(&a.u));
+		let ck = ui_cursor_kind(&a.u);
+		if (a.gv.active) {
+			ck = graph_cursor(&a, ck);
+		};
+		apply_cursor(&a, ck);
 		sdl_render_present(ren);
 	};
 
+	edit_close(&a, true);
 	free(shown_path);
+	gview_finish(&a.gv);
 	ui_finish(&a.u);
 	view_finish(&a.v);
 	ttf_close_font(a.efont);
