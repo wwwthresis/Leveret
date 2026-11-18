@@ -9,7 +9,7 @@ use theme;
 use tree;
 use types::c;
 
-def VERSION: str = "1.0";
+def VERSION: str = "1.1";
 
 def TOOLBAR_H: f32 = 46.0;
 def STATUS_H: f32 = 26.0;
@@ -55,6 +55,13 @@ type action = enum u8 {
 	REPLACE_ONE,
 	REPLACE_ALL,
 	FIND_TOGGLE,
+	GRAPH,
+	GRAPH_FIT,
+	GRAPH_RELAYOUT,
+	GRAPH_REFRESH,
+	GRAPH_OPEN,
+	GRAPH_EDIT,
+	GRAPH_FOCUS,
 };
 
 type hit = struct {
@@ -105,7 +112,7 @@ type ui = struct {
 	cache: []tentry,
 	hits: []hit,
 	verts: []vertex,
-	hover: [64]f32,
+	hover: [96]f32,
 	dt: f32,
 	busy: bool,
 
@@ -124,6 +131,8 @@ type ui = struct {
 	has_tree: bool,
 	sel_path: str,
 	picked: size,
+	// Graph mode is on (the toolbar button is lit).
+	graph_on: bool,
 	// Atlas of file/folder icons (null if assets/icons.bmp is missing).
 	icons: nullable *opaque,
 
@@ -197,6 +206,7 @@ fn ui_new() ui = {
 		sel_path = "",
 		picked = 0,
 		icons = null,
+		graph_on = false,
 		tab_paths = [],
 		tab_mod = [],
 		tab_active = 0,
@@ -782,7 +792,8 @@ fn draw_toolbar(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	x += tbutton(u, cv, th, action::SAVE, "Save", x, by, bh, false, false) + 4.0f32 * s;
 	x += tbutton(u, cv, th, action::UNDO, "Undo", x, by, bh, false, false) + 4.0f32 * s;
 	x += tbutton(u, cv, th, action::REDO, "Redo", x, by, bh, false, false) + 4.0f32 * s;
-	x += tbutton(u, cv, th, action::FIND, "Find", x, by, bh, false, u.find);
+	x += tbutton(u, cv, th, action::FIND, "Find", x, by, bh, false, u.find) + 4.0f32 * s;
+	x += tbutton(u, cv, th, action::GRAPH, "Graph", x, by, bh, false, u.graph_on);
 
 	// Right to left: "About Leveret" and window opacity.
 	let r = cv.w - 10.0f32 * s;
@@ -1239,7 +1250,7 @@ fn draw_about(u: *ui, cv: *canvas, th: *theme::theme, mascot: nullable *opaque, 
 		"Ctrl+D", "duplicate",
 		"Alt+Up/Down", "move line",
 		"Ctrl+T / W", "new / close tab",
-		"Ctrl+Tab", "next tab",
+		"Ctrl+Shift+G", "code graph",
 		"Ctrl+= / -", "text zoom",
 		"Ctrl+Z / Y", "undo, redo",
 	];

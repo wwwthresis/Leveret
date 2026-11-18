@@ -128,6 +128,10 @@ type view = struct {
 
 	last_ns: u64,
 
+	// Margins around the text (the main editor uses MARGIN_X/MARGIN_Y, graph cards use small ones).
+	pad_x: f32,
+	pad_y: f32,
+
 	// Line number digits '0'..'9' as white textures (colored at draw time) and their size.
 	digits: [10]nullable *opaque,
 	digit_w: f32,
@@ -181,6 +185,8 @@ fn view_new() view = {
 		fx_vline = 0,
 		fx_vshift = 0.0,
 		last_ns = 0,
+		pad_x = MARGIN_X,
+		pad_y = MARGIN_Y,
 		digits = [null...],
 		digit_w = 0.0,
 		digit_h = 0.0,
@@ -262,8 +268,8 @@ fn view_finish(v: *view) void = {
 	free(v.caret_alpha);
 };
 
-fn visible_rows(cv: *canvas) size = {
-	const avail = cv.h - 2.0f32 * MARGIN_Y * cv.scale;
+fn visible_rows(cv: *canvas, pad_y: f32) size = {
+	const avail = cv.h - 2.0f32 * pad_y * cv.scale;
 	if (avail < cv.lh) {
 		return 1;
 	};
@@ -670,7 +676,7 @@ fn follow(v: *view, cv: *canvas, cx: f32, cy: f32, rows: size, left: f32) void =
 		v.target_y = cy + lh + off - view_h;
 	};
 
-	const view_w = cv.w - left - MARGIN_X * cv.scale;
+	const view_w = cv.w - left - v.pad_x * cv.scale;
 	const so = 3.0f32 * lh;
 	if (cx < v.target_x + so) {
 		v.target_x = cx - so;
@@ -837,7 +843,7 @@ fn view_set_find(v: *view, q: []u8) void = {
 fn view_hit(v: *view, cv: *canvas, ed: *editor::editor, px: f32, py: f32) size = {
 	const b = &ed.buf;
 	const mx = cv.ox + left_pad(cv, buffer::line_count(b));
-	const my = cv.oy + MARGIN_Y * cv.scale;
+	const my = cv.oy + v.pad_y * cv.scale;
 	let fl = (py - my + v.scroll_y) / cv.lh;
 	if (fl < 0.0f32) {
 		fl = 0.0f32;
@@ -890,7 +896,7 @@ fn view_frame(
 	const count = buffer::line_count(b);
 	const gw = gutter_w(cv, count);
 	const mx = cv.ox + gw + 10.0f32 * cv.scale;
-	const my = cv.oy + MARGIN_Y * cv.scale;
+	const my = cv.oy + v.pad_y * cv.scale;
 	const first_frame = v.last_ns == 0;
 
 	// Frame time, clamped: after a pause the animations do not "rewind".
@@ -906,7 +912,7 @@ fn view_frame(
 		dt = 0.001f32;
 	};
 
-	const rows = visible_rows(cv);
+	const rows = visible_rows(cv, v.pad_y);
 	fit_rows(v, rows + 3);
 	const line_count = buffer::line_count(b);
 
@@ -970,9 +976,9 @@ fn view_frame(
 	// Text and cursor do not spill onto the side margins during horizontal scrolling.
 	const clip = irect {
 		x = mx: int,
-		y = (cv.oy + MARGIN_Y * cv.scale / 2.0f32): int,
-		w = (cv.w - (gw + 10.0f32 * cv.scale) - MARGIN_X * cv.scale + CARET_W * cv.scale): int,
-		h = (cv.h - MARGIN_Y * cv.scale): int,
+		y = (cv.oy + v.pad_y * cv.scale / 2.0f32): int,
+		w = (cv.w - (gw + 10.0f32 * cv.scale) - v.pad_x * cv.scale + CARET_W * cv.scale): int,
+		h = (cv.h - v.pad_y * cv.scale): int,
 	};
 	sdl_set_render_clip_rect(ren, &clip);
 
