@@ -1020,6 +1020,319 @@ export fn file_box(g: *graph, fi: size) ((f32, f32, f32, f32) | void) = {
 			y1 = n.y + n.h / 2.0f32;
 		};
 	};
+	if (!any) {
+		return;
+	};
+	return (x0, y0, x1, y1);
+};
+
+// Moves every card of a file.
+export fn move_file(g: *graph, fi: size, dx: f32, dy: f32) void = {
+	g.files[fi].cx += dx;
+	g.files[fi].cy += dy;
+	for (let i = 0z; i < len(g.nodes); i += 1) {
+		if (g.nodes[i].file == fi) {
+			g.nodes[i].x += dx;
+			g.nodes[i].y += dy;
+		};
+	};
+};
+
+// Gives every card without a position a place: new files get a spot on a spiral and a tidy pack,
+// new cards of a known file go below its existing ones.
+export fn place_new(g: *graph) void = {
+	let idx: []size = [];
+	defer free(idx);
+	let placed_files = 0z;
+	for (let fi = 0z; fi < len(g.files); fi += 1) {
+		for (let i = 0z; i < len(g.nodes); i += 1) {
+			if (g.nodes[i].file == fi && g.nodes[i].placed) {
+				placed_files += 1;
+				break;
+			};
+		};
+	};
+	for (let fi = 0z; fi < len(g.files); fi += 1) {
+		delete(idx[..]);
+		for (let i = 0z; i < len(g.nodes); i += 1) {
+			if (g.nodes[i].file == fi && !g.nodes[i].placed) {
+				append(idx, i)!;
+			};
+		};
+		if (len(idx) == 0) {
+			continue;
+		};
+		// Hidden (focus mode) cards are still counted for placement.
+		let have = false;
+		let bx0 = 0.0f32;
+		let by1 = 0.0f32;
+		let first = true;
+		for (let i = 0z; i < len(g.nodes); i += 1) {
+			const n = &g.nodes[i];
+			if (n.file != fi || !n.placed) {
+				continue;
+			};
+			have = true;
+			if (first || n.x - n.w / 2.0f32 < bx0) {
+				bx0 = n.x - n.w / 2.0f32;
+			};
+			if (first || n.y + n.h / 2.0f32 > by1) {
+				by1 = n.y + n.h / 2.0f32;
+			};
+			first = false;
+		};
+		if (have) {
+			pack(g, idx, bx0, by1 + CARD_GAP);
+			continue;
+		};
+		pack(g, idx, 0.0f32, 0.0f32);
+		// Center the new frame on its spiral spot.
+		let x0 = 1.0e9f32;
+		let y0 = 1.0e9f32;
+		let x1 = -1.0e9f32;
+		let y1 = -1.0e9f32;
+		for (let k = 0z; k < len(idx); k += 1) {
+			const n = &g.nodes[idx[k]];
+			x0 = if (n.x - n.w / 2.0f32 < x0) n.x - n.w / 2.0f32 else x0;
+			y0 = if (n.y - n.h / 2.0f32 < y0) n.y - n.h / 2.0f32 else y0;
+			x1 = if (n.x + n.w / 2.0f32 > x1) n.x + n.w / 2.0f32 else x1;
+			y1 = if (n.y + n.h / 2.0f32 > y1) n.y + n.h / 2.0f32 else y1;
+		};
+		const ang = (placed_files: f32) * GOLDEN;
+		const r = 900.0f32 * math::sqrtf64((placed_files: f64) + 0.5f64): f32;
+		const dx = r * math::cosf64(ang: f64): f32 - (x0 + x1) / 2.0f32;
+		const dy = r * math::sinf64(ang: f64): f32 - (y0 + y1) / 2.0f32;
+		for (let k = 0z; k < len(idx); k += 1) {
+			g.nodes[idx[k]].x += dx;
+			g.nodes[idx[k]].y += dy;
+		};
+		g.files[fi].cx = (x0 + x1) / 2.0f32 + dx;
+		g.files[fi].cy = (y0 + y1) / 2.0f32 + dy;
+		placed_files += 1;
+	};
+};
+
+// Restarts the simulation of the frames (gently: pass less than 1 to only resolve overlaps).
+export fn reheat(g: *graph) void = {
+	g.alpha = 1.0f32;
+};
+
+export fn settle(g: *graph) void = {
+	if (g.alpha < 0.4f32) {
+		g.alpha = 0.4f32;
+	};
+};
+
+export fn moving(g: *graph) bool = g.alpha > 0.02f32;
+
+export fn hold(g: *graph, fi: size) void = {
+	g.holding = true;
+	g.held = fi;
+};
+
+export fn release(g: *graph) void = {
+	g.holding = false;
+};
+
+// One simulation step of the frames.
+fn step_once(g: *graph, forces: bool) f32 = {
+	g.overlap = false;
+	const nf = len(g.files);
+	if (nf == 0) {
+		return 0.0f32;
+	};
+	let bx0: []f32 = alloc([0.0f32...], nf)!;
+	defer free(bx0);
+	let by0: []f32 = alloc([0.0f32...], nf)!;
+	defer free(by0);
+	let bx1: []f32 = alloc([0.0f32...], nf)!;
+	defer free(bx1);
+	let by1: []f32 = alloc([0.0f32...], nf)!;
+	defer free(by1);
+	let vis: []bool = alloc([false...], nf)!;
+	defer free(vis);
+	for (let i = 0z; i < nf; i += 1) {
+		bx0[i] = 1.0e9f32;
+		by0[i] = 1.0e9f32;
+		bx1[i] = -1.0e9f32;
+		by1[i] = -1.0e9f32;
+	};
+	for (let i = 0z; i < len(g.nodes); i += 1) {
+		const n = &g.nodes[i];
+		if (n.hidden) {
+			continue;
+		};
+		const f = n.file;
+		vis[f] = true;
+		bx0[f] = if (n.x - n.w / 2.0f32 < bx0[f]) n.x - n.w / 2.0f32 else bx0[f];
+		by0[f] = if (n.y - n.h / 2.0f32 < by0[f]) n.y - n.h / 2.0f32 else by0[f];
+		bx1[f] = if (n.x + n.w / 2.0f32 > bx1[f]) n.x + n.w / 2.0f32 else bx1[f];
+		by1[f] = if (n.y + n.h / 2.0f32 > by1[f]) n.y + n.h / 2.0f32 else by1[f];
+	};
+	// Frame boxes include the padding and the title strip.
+	for (let i = 0z; i < nf; i += 1) {
+		if (vis[i]) {
+			bx0[i] -= FRAME_PAD;
+			bx1[i] += FRAME_PAD;
+			by0[i] -= FRAME_TOP;
+			by1[i] += FRAME_PAD;
+		};
+	};
+
+	// Number of links between every pair of files.
+	let wt: []f32 = alloc([0.0f32...], nf * nf)!;
+	defer free(wt);
+	for (let e = 0z; e < len(g.edges); e += 1) {
+		const na = &g.nodes[g.edges[e].from];
+		const nb = &g.nodes[g.edges[e].to];
+		if (na.hidden || nb.hidden || na.file == nb.file) {
+			continue;
+		};
+		const lo = if (na.file < nb.file) na.file else nb.file;
+		const hi = if (na.file < nb.file) nb.file else na.file;
+		wt[lo * nf + hi] += 1.0f32;
+	};
+
+	let fx: []f32 = alloc([0.0f32...], nf)!;
+	defer free(fx);
+	let fy: []f32 = alloc([0.0f32...], nf)!;
+	defer free(fy);
+	let cx: []f32 = alloc([0.0f32...], nf)!;
+	defer free(cx);
+	let cy: []f32 = alloc([0.0f32...], nf)!;
+	defer free(cy);
+
+	for (let i = 0z; i < nf; i += 1) {
+		if (!vis[i]) {
+			continue;
+		};
+		for (let j = i + 1; j < nf; j += 1) {
+			if (!vis[j]) {
+				continue;
+			};
+			const wi = bx1[i] - bx0[i];
+			const hi = by1[i] - by0[i];
+			const wj = bx1[j] - bx0[j];
+			const hj = by1[j] - by0[j];
+			let dx = (bx0[j] + bx1[j]) / 2.0f32 - (bx0[i] + bx1[i]) / 2.0f32;
+			let dy = (by0[j] + by1[j]) / 2.0f32 - (by0[i] + by1[i]) / 2.0f32;
+			if (dx == 0.0f32 && dy == 0.0f32) {
+				dx = 1.0f32 + ((i + j) % 5): f32;
+				dy = 0.5f32;
+			};
+			const adx = if (dx < 0.0f32) -dx else dx;
+			const ady = if (dy < 0.0f32) -dy else dy;
+			const ox = (wi + wj) / 2.0f32 + FRAME_GAP - adx;
+			const oy = (hi + hj) / 2.0f32 + FRAME_GAP - ady;
+			if (ox > 0.0f32 && oy > 0.0f32) {
+				g.overlap = true;
+				// Overlap: separate directly (along the axis of least overlap).
+				const si = if (g.holding && g.held == i) 0.0f32 else if (g.holding && g.held == j) 2.0f32 else 1.0f32;
+				const sj = if (g.holding && g.held == j) 0.0f32 else if (g.holding && g.held == i) 2.0f32 else 1.0f32;
+				if (ox < oy) {
+					const s = (if (dx < 0.0f32) -1.0f32 else 1.0f32) * ox * 0.5f32;
+					cx[i] -= s * si;
+					cx[j] += s * sj;
+				} else {
+					const s = (if (dy < 0.0f32) -1.0f32 else 1.0f32) * oy * 0.5f32;
+					cy[i] -= s * si;
+					cy[j] += s * sj;
+				};
+			};
+			const w = wt[i * nf + j];
+			if (forces && w > 0.0f32) {
+				// Linked files are pulled together until their frames are a little apart.
+				const d = math::sqrtf64((dx * dx + dy * dy): f64): f32;
+				const gapx = adx - (wi + wj) / 2.0f32;
+				const gapy = ady - (hi + hj) / 2.0f32;
+				const gap = if (gapx > gapy) gapx else gapy;
+				const rest = 2.0f32 * FRAME_GAP;
+				if (gap > rest) {
+					const k = 0.006f32 * math::sqrtf64(w: f64): f32 * (gap - rest);
+					fx[i] += dx / d * k;
+					fy[i] += dy / d * k;
+					fx[j] -= dx / d * k;
+					fy[j] -= dy / d * k;
+				};
+			};
+		};
+	};
+
+	// Everything is drawn gently to the middle.
+	let moved = 0.0f32;
+	let count = 0.0f32;
+	for (let i = 0z; i < nf; i += 1) {
+		if (!vis[i]) {
+			continue;
+		};
+		if (forces) {
+			fx[i] -= (bx0[i] + bx1[i]) / 2.0f32 * 0.002f32;
+			fy[i] -= (by0[i] + by1[i]) / 2.0f32 * 0.002f32;
+		};
+		const held = g.holding && g.held == i;
+		let mx = (fx[i] * 0.5f32) * g.alpha + cx[i];
+		let my = (fy[i] * 0.5f32) * g.alpha + cy[i];
+		if (held) {
+			mx = 0.0f32;
+			my = 0.0f32;
+		};
+		const lim = 60.0f32;
+		mx = if (mx > lim) lim else if (mx < -lim) -lim else mx;
+		my = if (my > lim) lim else if (my < -lim) -lim else my;
+		if (mx != 0.0f32 || my != 0.0f32) {
+			move_file(g, i, mx, my);
+		};
+		moved += math::sqrtf64((mx * mx + my * my): f64): f32;
+		count += 1.0f32;
+	};
+	if (count == 0.0f32) {
+		return 0.0f32;
+	};
+	return moved / count;
+};
+
+// Runs `steps` simulation steps and cools the layout; returns the average movement.
+export fn step(g: *graph, steps: size) f32 = {
+	let avg = 0.0f32;
+	if (g.by_folders) {
+		g.alpha = 0.0f32;
+		return 0.0f32;
+	};
+	for (let i = 0z; i < steps; i += 1) {
+		avg = step_once(g, true);
+		if (avg < 0.08f32 && !g.overlap) {
+			g.alpha *= 0.93f32;
+		} else {
+			g.alpha *= 0.992f32;
+		};
+		if (g.alpha < 0.02f32) {
+			// Finish: only separate frames that still overlap.
+			for (let k = 0z; k < 300 && g.overlap; k += 1) {
+				step_once(g, false);
+			};
+			g.alpha = 0.0f32;
+			break;
+		};
+	};
+	return avg;
+};
+
+// Bounding box of all shown frames: (min x, min y, max x, max y).
+export fn bounds(g: *graph) (f32, f32, f32, f32) = {
+	let x0 = 1.0e9f32;
+	let y0 = 1.0e9f32;
+	let x1 = -1.0e9f32;
+	let y1 = -1.0e9f32;
+	for (let i = 0z; i < len(g.nodes); i += 1) {
+		const n = &g.nodes[i];
+		if (n.hidden) {
+			continue;
+		};
+		x0 = if (n.x - n.w / 2.0f32 - FRAME_PAD < x0) n.x - n.w / 2.0f32 - FRAME_PAD else x0;
+		y0 = if (n.y - n.h / 2.0f32 - FRAME_TOP < y0) n.y - n.h / 2.0f32 - FRAME_TOP else y0;
+		x1 = if (n.x + n.w / 2.0f32 + FRAME_PAD > x1) n.x + n.w / 2.0f32 + FRAME_PAD else x1;
+		y1 = if (n.y + n.h / 2.0f32 + FRAME_PAD > y1) n.y + n.h / 2.0f32 + FRAME_PAD else y1;
+	};
 	if (x0 > x1) {
 		return (-200.0f32, -150.0f32, 200.0f32, 150.0f32);
 	};
