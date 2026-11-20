@@ -951,209 +951,62 @@ export fn link(g: *graph) void = {
 // force simulation. Cards never move on their own, so dragging and zooming don't shake anything.
 
 def GOLDEN: f32 = 2.39996323f32;
+// Free space between the cards of a frame, and between frames.
+export def CARD_GAP: f32 = 34.0f32;
+export def FRAME_PAD: f32 = 40.0f32;
+export def FRAME_TOP: f32 = 56.0f32;
+def FRAME_GAP: f32 = 90.0f32;
+// Space around a folder block (it holds the folder's name above the frames).
+export def BLOCK_GAP: f32 = 360.0f32;
 
-// Gives every node that has no position yet a starting place: files form clusters on a
-// big spiral, nodes of a file sit near the cluster center.
-export fn place_new(g: *graph) void = {
-	for (let i = 0z; i < len(g.nodes); i += 1) {
-		if (g.nodes[i].placed) {
-			continue;
+// Packs the given nodes (indices, in order) into shelves, the top-left corner at (x0, y0).
+fn pack(g: *graph, idx: []size, x0: f32, y0: f32) void = {
+	let area = 0.0f32;
+	let maxw = 0.0f32;
+	for (let k = 0z; k < len(idx); k += 1) {
+		const n = &g.nodes[idx[k]];
+		area += (n.w + CARD_GAP) * (n.h + CARD_GAP);
+		if (n.w > maxw) {
+			maxw = n.w;
 		};
-		const fi = g.nodes[i].file;
-		let cx = 0.0f32;
-		let cy = 0.0f32;
-		let k = 0z;
-		for (let j = 0z; j < len(g.nodes); j += 1) {
-			if (g.nodes[j].placed && g.nodes[j].file == fi) {
-				cx += g.nodes[j].x;
-				cy += g.nodes[j].y;
-				k += 1;
-			};
+	};
+	let rowmax = math::sqrtf64(area: f64): f32 * 1.45f32;
+	if (rowmax < maxw + CARD_GAP) {
+		rowmax = maxw + CARD_GAP;
+	};
+	let x = x0;
+	let y = y0;
+	let rowh = 0.0f32;
+	for (let k = 0z; k < len(idx); k += 1) {
+		const n = &g.nodes[idx[k]];
+		if (x > x0 && x - x0 + n.w > rowmax) {
+			x = x0;
+			y += rowh + CARD_GAP;
+			rowh = 0.0f32;
 		};
-		if (k > 0) {
-			cx /= k: f32;
-			cy /= k: f32;
-		} else {
-			const a = (fi: f32) * GOLDEN;
-			const r = 520.0f32 * math::sqrtf64((fi: f64) + 0.5f64): f32;
-			cx = r * math::cosf64(a: f64): f32;
-			cy = r * math::sinf64(a: f64): f32;
+		n.x = x + n.w / 2.0f32;
+		n.y = y + n.h / 2.0f32;
+		n.placed = true;
+		x += n.w + CARD_GAP;
+		if (n.h > rowh) {
+			rowh = n.h;
 		};
-		const a = (k: f32) * GOLDEN;
-		const r = 150.0f32 * math::sqrtf64((k: f64) + 1.0f64): f32;
-		g.nodes[i].x = cx + r * math::cosf64(a: f64): f32;
-		g.nodes[i].y = cy + r * math::sinf64(a: f64): f32;
-		g.nodes[i].placed = true;
 	};
 };
 
-// Restarts the simulation (after the graph or a node size changed, or a node was dragged).
-export fn reheat(g: *graph) void = {
-	g.alpha = 1.0f32;
-};
-
-// Is the layout still moving?
-export fn moving(g: *graph) bool = g.alpha > 0.02f32;
-
-def STEP: f32 = 1.0f32 / 60.0f32;
-
-// One fixed simulation step.
-fn step_once(g: *graph) f32 = {
-	const n = len(g.nodes);
-	if (n == 0) {
-		return 0.0f32;
-	};
-	let fx: []f32 = alloc([0.0f32...], n)!;
-	defer free(fx);
-	let fy: []f32 = alloc([0.0f32...], n)!;
-	defer free(fy);
-
-	// Repulsion and collision between cards. Far pairs are skipped before any real work.
-	for (let i = 0z; i < n; i += 1) {
-		const a = &g.nodes[i];
-		if (a.hidden) {
-			continue;
-		};
-		const ax = a.x;
-		const ay = a.y;
-		for (let j = i + 1; j < n; j += 1) {
-			const b = &g.nodes[j];
-			if (b.hidden) {
-				continue;
-			};
-			let dx = b.x - ax;
-			let dy = b.y - ay;
-			const adx = if (dx < 0.0f32) -dx else dx;
-			const ady = if (dy < 0.0f32) -dy else dy;
-			if (adx > 1100.0f32 || ady > 1100.0f32) {
-				continue;
-			};
-			if (adx == 0.0f32 && ady == 0.0f32) {
-				dx = 0.5f32 + (((i + j) % 7): f32) * 0.1f32;
-				dy = 0.3f32;
-			};
-			const pad = 80.0f32;
-			const ox = (a.w + b.w) / 2.0f32 + pad - adx;
-			const oy = (a.h + b.h) / 2.0f32 + pad - ady;
-			let px = 0.0f32;
-			let py = 0.0f32;
-			if (ox > 0.0f32 && oy > 0.0f32) {
-				// Overlapping: push apart along the axis of least overlap.
-				if (ox < oy) {
-					px = (if (dx < 0.0f32) -1.0f32 else 1.0f32) * ox * 6.0f32;
-				} else {
-					py = (if (dy < 0.0f32) -1.0f32 else 1.0f32) * oy * 6.0f32;
-				};
-			} else {
-				const d2 = dx * dx + dy * dy;
-				const d = math::sqrtf64(d2: f64): f32;
-				const f = 90000.0f32 / (d2 + 2500.0f32);
-				px = dx / d * f;
-				py = dy / d * f;
-			};
-			fx[i] -= px;
-			fy[i] -= py;
-			fx[j] += px;
-			fy[j] += py;
-		};
-	};
-
-	// Springs along the edges.
-	for (let e = 0z; e < len(g.edges); e += 1) {
-		const a = &g.nodes[g.edges[e].from];
-		const b = &g.nodes[g.edges[e].to];
-		if (a.hidden || b.hidden) {
-			continue;
-		};
-		const dx = b.x - a.x;
-		const dy = b.y - a.y;
-		const d = math::sqrtf64((dx * dx + dy * dy + 0.01f32): f64): f32;
-		const rest = 300.0f32 + (a.w + b.w) / 4.0f32;
-		// Busy nodes pull weaker, otherwise hubs collapse the whole layout into a blob.
-		const busy = ((a.deg + b.deg): f32) / 2.0f32 + 1.0f32;
-		const f = 0.9f32 * (d - rest) / math::sqrtf64(busy: f64): f32;
-		fx[g.edges[e].from] += dx / d * f;
-		fy[g.edges[e].from] += dy / d * f;
-		fx[g.edges[e].to] -= dx / d * f;
-		fy[g.edges[e].to] -= dy / d * f;
-	};
-
-	// Nodes of a file are drawn to their common center; everything is drawn to the origin.
-	let sx: []f32 = alloc([0.0f32...], len(g.files))!;
-	defer free(sx);
-	let sy: []f32 = alloc([0.0f32...], len(g.files))!;
-	defer free(sy);
-	let cnt: []f32 = alloc([0.0f32...], len(g.files))!;
-	defer free(cnt);
-	for (let i = 0z; i < n; i += 1) {
-		if (g.nodes[i].hidden) {
-			continue;
-		};
-		sx[g.nodes[i].file] += g.nodes[i].x;
-		sy[g.nodes[i].file] += g.nodes[i].y;
-		cnt[g.nodes[i].file] += 1.0f32;
-	};
-	for (let i = 0z; i < n; i += 1) {
-		if (g.nodes[i].hidden) {
-			continue;
-		};
-		const fi = g.nodes[i].file;
-		fx[i] += (sx[fi] / cnt[fi] - g.nodes[i].x) * 0.15f32 - g.nodes[i].x * 0.01f32;
-		fy[i] += (sy[fi] / cnt[fi] - g.nodes[i].y) * 0.15f32 - g.nodes[i].y * 0.01f32;
-	};
-
-	// Integrate.
-	let moved = 0.0f32;
-	for (let i = 0z; i < n; i += 1) {
-		const nd = &g.nodes[i];
-		if (nd.pinned || nd.hidden) {
-			nd.vx = 0.0f32;
-			nd.vy = 0.0f32;
-			continue;
-		};
-		nd.vx = (nd.vx + fx[i] * STEP * 4.0f32) * 0.82f32;
-		nd.vy = (nd.vy + fy[i] * STEP * 4.0f32) * 0.82f32;
-		const sp = math::sqrtf64((nd.vx * nd.vx + nd.vy * nd.vy): f64): f32;
-		if (sp > 40.0f32) {
-			nd.vx *= 40.0f32 / sp;
-			nd.vy *= 40.0f32 / sp;
-		};
-		nd.x += nd.vx * g.alpha;
-		nd.y += nd.vy * g.alpha;
-		moved += sp;
-	};
-	return moved / (n: f32);
-};
-
-// Runs `steps` simulation steps and cools the layout; returns the average speed.
-export fn step(g: *graph, steps: size) f32 = {
-	let avg = 0.0f32;
-	for (let i = 0z; i < steps; i += 1) {
-		avg = step_once(g);
-		if (avg < 0.05f32) {
-			g.alpha *= 0.9f32;
-		} else {
-			g.alpha *= 0.996f32;
-		};
-		if (g.alpha < 0.02f32) {
-			g.alpha = 0.0f32;
-			break;
-		};
-	};
-	return avg;
-};
-
-// Bounding box of all cards: (min x, min y, max x, max y).
-export fn bounds(g: *graph) (f32, f32, f32, f32) = {
+// Bounding box of the shown cards of a file (min x, min y, max x, max y), or false if none.
+export fn file_box(g: *graph, fi: size) ((f32, f32, f32, f32) | void) = {
 	let x0 = 1.0e9f32;
 	let y0 = 1.0e9f32;
 	let x1 = -1.0e9f32;
 	let y1 = -1.0e9f32;
+	let any = false;
 	for (let i = 0z; i < len(g.nodes); i += 1) {
 		const n = &g.nodes[i];
-		if (n.hidden) {
+		if (n.file != fi || n.hidden || !n.placed) {
 			continue;
 		};
+		any = true;
 		if (n.x - n.w / 2.0f32 < x0) {
 			x0 = n.x - n.w / 2.0f32;
 		};
