@@ -1,6 +1,7 @@
 // graph: a code map.
 
 use bytes;
+use paths;
 use math;
 use strings;
 use syntax;
@@ -37,8 +38,13 @@ export type node = struct {
 	h: f32,
 	pinned: bool,
 	placed: bool,
-	// Not part of the current view (focus mode): skipped by the layout.
+	// Not part of the current view (outside the focus neighbourhood or filtered out):
+	// skipped by the layout and not drawn.
 	hidden: bool,
+	// Filtered out by the filters.
+	off: bool,
+	// A test (by name, attribute or file name).
+	test: bool,
 	// Number of edges that touch the node.
 	deg: size,
 };
@@ -57,6 +63,10 @@ export type source = struct {
 	// Byte offset of every line.
 	starts: []size,
 	lang: *const syntax::lang,
+	// Center of the file's frame (kept while cards are packed again) and its folder group.
+	cx: f32,
+	cy: f32,
+	group: size,
 };
 
 export type graph = struct {
@@ -65,6 +75,30 @@ export type graph = struct {
 	files: []source,
 	// Layout energy: set to 1 by any change, decays to 0 when the layout settles.
 	alpha: f32,
+	// A file held by the mouse (not moved by the simulation).
+	holding: bool,
+	held: size,
+	// Some frames overlapped in the last step (the layout is not finished).
+	overlap: bool,
+	// Focus mode: only the neighbourhood of one symbol (by file and name, it survives re-indexing).
+	focused: bool,
+	has_focus: bool,
+	focus_file: str,
+	focus_name: str,
+	// How many links away from the focused symbol are shown, and in which direction:
+	// 0 = both ways, 1 = what it uses, 2 = what uses it.
+	depth: size,
+	dir: u8,
+	// Filters.
+	hide_tests: bool,
+	// 0 = everything, 1 = only functions, 2 = only types.
+	kinds: u8,
+	// Wanted width / height of the whole picture (set from the window).
+	aspect: f32,
+	// Layout of the files: tidy rows per folder (true) or pulled together by their links (false).
+	by_folders: bool,
+	// Folder names of the file groups (index = source.group).
+	group_names: []str,
 };
 
 export fn new() graph = graph {
@@ -72,6 +106,20 @@ export fn new() graph = graph {
 	edges = [],
 	files = [],
 	alpha = 1.0f32,
+	holding = false,
+	held = 0,
+	overlap = false,
+	focused = false,
+	has_focus = false,
+	focus_file = "",
+	focus_name = "",
+	depth = 1,
+	dir = 0,
+	hide_tests = false,
+	kinds = 0,
+	by_folders = true,
+	aspect = 1.6f32,
+	group_names = [],
 };
 
 fn free_source(s: *source) void = {
@@ -87,6 +135,14 @@ export fn finish(g: *graph) void = {
 	};
 	free(g.nodes);
 	free(g.edges);
+	for (let i = 0z; i < len(g.group_names); i += 1) {
+		free(g.group_names[i]);
+	};
+	free(g.group_names);
+	if (len(g.focus_file) > 0) {
+		free(g.focus_file);
+		free(g.focus_name);
+	};
 	for (let i = 0z; i < len(g.files); i += 1) {
 		free_source(&g.files[i]);
 	};
@@ -608,10 +664,49 @@ export fn add_file(g: *graph, path: str, src: []u8) size = {
 		mask = mask,
 		starts = starts,
 		lang = lang,
+		cx = 0.0f32,
+		cy = 0.0f32,
+		group = 0,
 	})!;
 	const fi = len(g.files) - 1;
 	extract(g, fi);
 	return fi;
+};
+
+// Is the symbol defined at `line_start` a test?
+fn is_test(f: *source, name: str, line_start: size, lang: str) bool = {
+	const base = paths::basename(f.path);
+	if (strings::hasprefix(base, "test_") || strings::contains(base, "_test.") || strings::contains(base, ".test.")
+		|| strings::contains(base, ".spec.") || strings::contains(f.path, "/tests/") || strings::contains(f.path, "/test/")) {
+		return true;
+	};
+	if (strings::hasprefix(name, "test_") || (lang == "Go" && (strings::hasprefix(name, "Test") || strings::hasprefix(name, "Benchmark")))) {
+		return true;
+	};
+	// The attribute is on the same line ("@test fn ...") or on the line before ("#[test]").
+	const le = line_end(f, line_at(f, line_start));
+	const here = strings::fromutf8_unsafe(f.src[line_start..le]);
+	if (strings::contains(here, "@test") || strings::contains(here, "@Test")) {
+		return true;
+	};
+	let p = line_start;
+	for (p > 0) {
+		// Walk back over blank lines to the end of the previous line with text.
+		p -= 1;
+		if (f.src[p] != 10 && f.src[p] != 13 && f.src[p] != 32 && f.src[p] != 9) {
+			break;
+		};
+	};
+	if (p == 0 && line_start == 0) {
+		return false;
+	};
+	let a = p + 1;
+	for (a > 0 && f.src[a - 1] != 10) {
+		a -= 1;
+	};
+	const prev = strings::trim(strings::fromutf8_unsafe(f.src[a..p + 1]));
+	return strings::hasprefix(prev, "#[test") || strings::hasprefix(prev, "#[cfg(test") || strings::hasprefix(prev, "#[tokio::test")
+		|| strings::hasprefix(prev, "@test") || strings::hasprefix(prev, "@Test");
 };
 
 fn extract(g: *graph, fi: size) void = {
@@ -646,6 +741,8 @@ fn extract(g: *graph, fi: size) void = {
 			pinned = false,
 			placed = false,
 			hidden = false,
+			off = false,
+			test = is_test(f, word(f, d.at, d.end), f.starts[i], lang),
 			deg = 0,
 		})!;
 	};
@@ -709,6 +806,7 @@ export fn reindex_file(g: *graph, fi: size, src: []u8) void = {
 				g.nodes[i].y = old[j].y;
 				g.nodes[i].pinned = old[j].pinned;
 				g.nodes[i].hidden = old[j].hidden;
+				g.nodes[i].off = old[j].off;
 				g.nodes[i].w = old[j].w;
 				g.nodes[i].h = old[j].h;
 				g.nodes[i].placed = true;
@@ -716,13 +814,24 @@ export fn reindex_file(g: *graph, fi: size, src: []u8) void = {
 			};
 		};
 	};
+	// New symbols follow the filters; while a focus is on they stay out of the neighbourhood.
+	for (let i = first; i < len(g.nodes); i += 1) {
+		if (!g.nodes[i].placed) {
+			const nd = &g.nodes[i];
+			nd.off = (g.hide_tests && nd.test)
+				|| (g.kinds == 1 && nd.kind != nkind::FN)
+				|| (g.kinds == 2 && nd.kind != nkind::TYPE);
+			nd.hidden = nd.off || g.focused;
+		};
+	};
 	for (let j = 0z; j < len(old); j += 1) {
 		free(old[j].name);
 	};
 	link(g);
 	place_new(g);
-	g.alpha = 1.0f32;
 };
+
+export fn refresh(g: *graph) void = recompute(g);
 
 // ---- links ----
 
@@ -838,6 +947,8 @@ export fn link(g: *graph) void = {
 };
 
 // ---- layout ----
+// Two levels: cards are packed into shelves inside a file "frame", frames move by a small
+// force simulation. Cards never move on their own, so dragging and zooming don't shake anything.
 
 def GOLDEN: f32 = 2.39996323f32;
 
