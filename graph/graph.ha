@@ -1433,6 +1433,184 @@ fn recompute(g: *graph) void = {
 };
 
 // Shows only the neighbourhood of one symbol (depth links away; dir as in the graph struct).
+export fn set_focus(g: *graph, i: size, depth: size, dir: u8) void = {
+	if (len(g.focus_file) > 0) {
+		free(g.focus_file);
+		free(g.focus_name);
+	};
+	g.focus_file = strings::dup(g.files[g.nodes[i].file].path)!;
+	g.focus_name = strings::dup(g.nodes[i].name)!;
+	g.has_focus = true;
+	g.depth = depth;
+	g.dir = dir;
+	recompute(g);
+};
+
+export fn clear_focus(g: *graph) void = {
+	g.has_focus = false;
+	recompute(g);
+};
+
+export fn set_filters(g: *graph, hide_tests: bool, kinds: u8) void = {
+	g.hide_tests = hide_tests;
+	g.kinds = kinds;
+	recompute(g);
+};
+
+export fn set_by_folders(g: *graph, on: bool) void = {
+	g.by_folders = on;
+	relayout(g);
+};
+
+// Rebuilds the folder groups: files of the same folder form a group (in path order).
+fn assign_groups(g: *graph) void = {
+	for (let i = 0z; i < len(g.group_names); i += 1) {
+		free(g.group_names[i]);
+	};
+	delete(g.group_names[..]);
+	for (let fi = 0z; fi < len(g.files); fi += 1) {
+		const d = paths::dirname(g.files[fi].path);
+		let found = len(g.group_names);
+		for (let k = 0z; k < len(g.group_names); k += 1) {
+			if (g.group_names[k] == d) {
+				found = k;
+				break;
+			};
+		};
+		if (found == len(g.group_names)) {
+			append(g.group_names, strings::dup(d)!)!;
+		};
+		g.files[fi].group = found;
+	};
+};
+
+// Arranges the file frames: one block per folder (files in rows), the blocks in rows too.
+fn layout_folders(g: *graph) void = {
+	assign_groups(g);
+	const nf = len(g.files);
+	const ng = len(g.group_names);
+	// Order of the groups: by folder name.
+	let order: []size = [];
+	defer free(order);
+	for (let k = 0z; k < ng; k += 1) {
+		append(order, k)!;
+	};
+	for (let i = 1z; i < len(order); i += 1) {
+		let j = i;
+		for (j > 0 && strings::compare(g.group_names[order[j - 1]], g.group_names[order[j]]) > 0) {
+			const t = order[j];
+			order[j] = order[j - 1];
+			order[j - 1] = t;
+			j -= 1;
+		};
+	};
+	// Frame sizes.
+	let fw: []f32 = alloc([0.0f32...], nf)!;
+	defer free(fw);
+	let fh: []f32 = alloc([0.0f32...], nf)!;
+	defer free(fh);
+	let fx: []f32 = alloc([0.0f32...], nf)!;
+	defer free(fx);
+	let fy: []f32 = alloc([0.0f32...], nf)!;
+	defer free(fy);
+	let tx: []f32 = alloc([0.0f32...], nf)!;
+	defer free(tx);
+	let ty: []f32 = alloc([0.0f32...], nf)!;
+	defer free(ty);
+	let has: []bool = alloc([false...], nf)!;
+	defer free(has);
+	for (let fi = 0z; fi < nf; fi += 1) {
+		match (file_box(g, fi)) {
+		case let b: (f32, f32, f32, f32) =>
+			has[fi] = true;
+			fw[fi] = b.2 - b.0 + 2.0f32 * FRAME_PAD;
+			fh[fi] = b.3 - b.1 + FRAME_PAD + FRAME_TOP;
+			fx[fi] = b.0 - FRAME_PAD;
+			fy[fi] = b.1 - FRAME_TOP;
+		case void => void;
+		};
+	};
+	// Inside a group: rows of frames. bw/bh = block size, tx/ty = frame position inside the block.
+	let bw: []f32 = alloc([0.0f32...], ng)!;
+	defer free(bw);
+	let bh: []f32 = alloc([0.0f32...], ng)!;
+	defer free(bh);
+	let bx: []f32 = alloc([0.0f32...], ng)!;
+	defer free(bx);
+	let by: []f32 = alloc([0.0f32...], ng)!;
+	defer free(by);
+	for (let k = 0z; k < ng; k += 1) {
+		let area = 0.0f32;
+		let maxw = 0.0f32;
+		for (let fi = 0z; fi < nf; fi += 1) {
+			if (g.files[fi].group == k && has[fi]) {
+				area += (fw[fi] + FRAME_GAP) * (fh[fi] + FRAME_GAP);
+				maxw = if (fw[fi] > maxw) fw[fi] else maxw;
+			};
+		};
+		let rowmax = math::sqrtf64((area * g.aspect): f64): f32;
+		if (rowmax < maxw) {
+			rowmax = maxw;
+		};
+		let x = 0.0f32;
+		let y = 0.0f32;
+		let rowh = 0.0f32;
+		let used = 0.0f32;
+		for (let fi = 0z; fi < nf; fi += 1) {
+			if (g.files[fi].group != k || !has[fi]) {
+				continue;
+			};
+			if (x > 0.0f32 && x + fw[fi] > rowmax) {
+				x = 0.0f32;
+				y += rowh + FRAME_GAP;
+				rowh = 0.0f32;
+			};
+			tx[fi] = x;
+			ty[fi] = y;
+			x += fw[fi] + FRAME_GAP;
+			used = if (x - FRAME_GAP > used) x - FRAME_GAP else used;
+			rowh = if (fh[fi] > rowh) fh[fi] else rowh;
+		};
+		bw[k] = used;
+		bh[k] = y + rowh;
+	};
+	// Blocks in rows.
+	let total = 0.0f32;
+	let maxbw = 0.0f32;
+	for (let k = 0z; k < ng; k += 1) {
+		total += (bw[k] + BLOCK_GAP) * (bh[k] + BLOCK_GAP);
+		maxbw = if (bw[k] > maxbw) bw[k] else maxbw;
+	};
+	let rowmax = math::sqrtf64((total * g.aspect): f64): f32;
+	if (rowmax < maxbw) {
+		rowmax = maxbw;
+	};
+	let x = 0.0f32;
+	let y = 0.0f32;
+	let rowh = 0.0f32;
+	for (let oi = 0z; oi < ng; oi += 1) {
+		const k = order[oi];
+		if (bw[k] == 0.0f32) {
+			continue;
+		};
+		if (x > 0.0f32 && x + bw[k] > rowmax) {
+			x = 0.0f32;
+			y += rowh + BLOCK_GAP;
+			rowh = 0.0f32;
+		};
+		bx[k] = x;
+		by[k] = y;
+		x += bw[k] + BLOCK_GAP;
+		rowh = if (bh[k] > rowh) bh[k] else rowh;
+	};
+	// Move every file to its place.
+	for (let fi = 0z; fi < nf; fi += 1) {
+		if (!has[fi]) {
+			continue;
+		};
+		const k = g.files[fi].group;
+		move_file(g, fi, bx[k] + tx[fi] - fx[fi], by[k] + ty[fi] - fy[fi]);
+	};
 };
 
 // Number of nodes that are shown.
