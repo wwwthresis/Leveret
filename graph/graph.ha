@@ -1339,28 +1339,100 @@ export fn bounds(g: *graph) (f32, f32, f32, f32) = {
 	return (x0, y0, x1, y1);
 };
 
-// Shows only node i and the nodes directly connected to it.
-export fn focus(g: *graph, i: size) void = {
-	for (let k = 0z; k < len(g.nodes); k += 1) {
-		g.nodes[k].hidden = k != i;
-	};
-	for (let e = 0z; e < len(g.edges); e += 1) {
-		if (g.edges[e].from == i) {
-			g.nodes[g.edges[e].to].hidden = false;
+// ---- views: focus, filters, folder layout ----
+
+fn find_key(g: *graph, file: str, name: str) (size | void) = find_node(g, file, name);
+
+// Packs the shown cards of every file again (the frame keeps its center), then arranges the files
+// according to the layout mode.
+fn relayout(g: *graph) void = {
+	let idx: []size = [];
+	defer free(idx);
+	for (let fi = 0z; fi < len(g.files); fi += 1) {
+		delete(idx[..]);
+		for (let k = 0z; k < len(g.nodes); k += 1) {
+			if (g.nodes[k].file == fi && !g.nodes[k].hidden) {
+				append(idx, k)!;
+			};
 		};
-		if (g.edges[e].to == i) {
-			g.nodes[g.edges[e].from].hidden = false;
+		if (len(idx) == 0) {
+			continue;
+		};
+		pack(g, idx, 0.0f32, 0.0f32);
+		let x0 = 1.0e9f32;
+		let y0 = 1.0e9f32;
+		let x1 = -1.0e9f32;
+		let y1 = -1.0e9f32;
+		for (let k = 0z; k < len(idx); k += 1) {
+			const n = &g.nodes[idx[k]];
+			x0 = if (n.x - n.w / 2.0f32 < x0) n.x - n.w / 2.0f32 else x0;
+			y0 = if (n.y - n.h / 2.0f32 < y0) n.y - n.h / 2.0f32 else y0;
+			x1 = if (n.x + n.w / 2.0f32 > x1) n.x + n.w / 2.0f32 else x1;
+			y1 = if (n.y + n.h / 2.0f32 > y1) n.y + n.h / 2.0f32 else y1;
+		};
+		const dx = g.files[fi].cx - (x0 + x1) / 2.0f32;
+		const dy = g.files[fi].cy - (y0 + y1) / 2.0f32;
+		for (let k = 0z; k < len(idx); k += 1) {
+			g.nodes[idx[k]].x += dx;
+			g.nodes[idx[k]].y += dy;
 		};
 	};
-	g.alpha = 1.0f32;
+	if (g.by_folders) {
+		layout_folders(g);
+		g.alpha = 0.0f32;
+	} else {
+		g.alpha = 1.0f32;
+	};
 };
 
-// Shows every node again.
-export fn show_all(g: *graph) void = {
-	for (let k = 0z; k < len(g.nodes); k += 1) {
-		g.nodes[k].hidden = false;
+// Recomputes which nodes are shown (focus neighbourhood and filters) and lays them out.
+fn recompute(g: *graph) void = {
+	const n = len(g.nodes);
+	let level: []size = alloc([0z...], n)!;
+	defer free(level);
+	const far = 1000000z;
+	for (let i = 0z; i < n; i += 1) {
+		level[i] = far;
 	};
-	g.alpha = 1.0f32;
+	let fnode = n;
+	if (g.has_focus) {
+		match (find_key(g, g.focus_file, g.focus_name)) {
+		case let i: size =>
+			fnode = i;
+		case void => void;
+		};
+	};
+	g.focused = fnode < n;
+	if (g.focused) {
+		level[fnode] = 0;
+		for (let d = 0z; d < g.depth; d += 1) {
+			for (let e = 0z; e < len(g.edges); e += 1) {
+				const f = g.edges[e].from;
+				const t = g.edges[e].to;
+				// dir 0 = both ways, 1 = what the symbol uses, 2 = what uses the symbol.
+				if (g.dir != 2 && level[f] == d && level[t] > d + 1) {
+					level[t] = d + 1;
+				};
+				if (g.dir != 1 && level[t] == d && level[f] > d + 1) {
+					level[f] = d + 1;
+				};
+			};
+		};
+	};
+	for (let i = 0z; i < n; i += 1) {
+		const nd = &g.nodes[i];
+		nd.off = (g.hide_tests && nd.test)
+			|| (g.kinds == 1 && nd.kind != nkind::FN)
+			|| (g.kinds == 2 && nd.kind != nkind::TYPE);
+		if (i == fnode) {
+			nd.off = false;
+		};
+		nd.hidden = nd.off || (g.focused && level[i] > g.depth);
+	};
+	relayout(g);
+};
+
+// Shows only the neighbourhood of one symbol (depth links away; dir as in the graph struct).
 };
 
 // Number of nodes that are shown.
