@@ -1768,13 +1768,76 @@ fn build(path: str, text: str) graph = {
 	assert(has_edge(&g, "alpha", "gamma"));
 };
 
-@test fn focus_hides_unrelated() void = {
-	let g = build("a.rs", "fn alpha() { beta(); }\nfn beta() {}\nfn gamma() {}\n");
+@test fn focus_depth_and_direction() void = {
+	let g = build("a.rs", "fn alpha() { beta(); }\nfn beta() { delta(); }\nfn delta() {}\nfn gamma() {}\n");
 	defer finish(&g);
-	const ia = find_node(&g, "a.rs", "alpha") as size;
-	focus(&g, ia);
-	assert(shown(&g) == 2);
-	show_all(&g);
+	place_new(&g);
+	const ib = find_node(&g, "a.rs", "beta") as size;
+	set_focus(&g, ib, 1, 0);
 	assert(shown(&g) == 3);
+	set_focus(&g, ib, 1, 1);
+	assert(shown(&g) == 2);
+	set_focus(&g, ib, 1, 2);
+	assert(shown(&g) == 2);
+	const ia = find_node(&g, "a.rs", "alpha") as size;
+	set_focus(&g, ia, 2, 1);
+	assert(shown(&g) == 3);
+	clear_focus(&g);
+	assert(shown(&g) == 4);
 };
 
+@test fn test_detection_and_filters() void = {
+	let g = build("a.ha", "fn work() void = {\n\thelper();\n};\n\nfn helper() void = void;\n\ntype point = struct {\n\tx: int,\n};\n\n@test fn works() void = {\n\twork();\n};\n");
+	defer finish(&g);
+	place_new(&g);
+	assert(len(g.nodes) == 4);
+	let tests = 0z;
+	for (let i = 0z; i < len(g.nodes); i += 1) {
+		if (g.nodes[i].test) {
+			tests += 1;
+			assert(g.nodes[i].name == "works");
+		};
+	};
+	assert(tests == 1);
+	set_filters(&g, true, 0);
+	assert(shown(&g) == 3);
+	set_filters(&g, false, 2);
+	assert(shown(&g) == 1);
+	set_filters(&g, true, 1);
+	assert(shown(&g) == 2);
+	set_filters(&g, false, 0);
+	assert(shown(&g) == 4);
+};
+
+@test fn rust_test_attribute() void = {
+	let g = build("lib.rs", "fn real() {}\n\n#[test]\nfn it_works() {\n\treal();\n}\n");
+	defer finish(&g);
+	for (let i = 0z; i < len(g.nodes); i += 1) {
+		assert(g.nodes[i].test == (g.nodes[i].name == "it_works"));
+	};
+};
+
+@test fn folders_do_not_overlap() void = {
+	let g = new();
+	defer finish(&g);
+	for (let k = 0z; k < 6; k += 1) {
+		const dir = if (k < 3) "src" else "lib";
+		const nm = [ "a", "b", "c", "d", "e", "f" ];
+		const path = strings::concat("/p/", dir, "/", nm[k], ".rs")!;
+		defer free(path);
+		add_file(&g, path, strings::toutf8("fn one() {}\nfn two() {}\nfn three() {}\n"));
+	};
+	link(&g);
+	place_new(&g);
+	set_by_folders(&g, true);
+	for (let i = 0z; i < len(g.nodes); i += 1) {
+		for (let j = i + 1; j < len(g.nodes); j += 1) {
+			const a = &g.nodes[i];
+			const b = &g.nodes[j];
+			const ox = (a.w + b.w) / 2.0f32 - (if (a.x > b.x) a.x - b.x else b.x - a.x);
+			const oy = (a.h + b.h) / 2.0f32 - (if (a.y > b.y) a.y - b.y else b.y - a.y);
+			assert(!(ox > 0.0f32 && oy > 0.0f32));
+		};
+	};
+	assert(len(g.group_names) == 2);
+};
