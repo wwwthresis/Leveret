@@ -450,12 +450,15 @@ fn gview_resize(gv: *gview) void = {
 };
 
 fn fit_camera(gv: *gview) void = {
-	const (x0, y0, x1, y1) = graph::bounds(&gv.g);
-	const bw = x1 - x0 + 200.0f32 * gv.scale;
-	const bh = y1 - y0 + 200.0f32 * gv.scale;
+	const (x0, y0b, x1, y1) = graph::bounds(&gv.g);
+	const y0 = y0b - 300.0f32 * gv.scale;
+	// The buttons at the top cover a strip of the area.
+	const top = 96.0f32 * gv.scale;
+	const bw = x1 - x0 + 160.0f32 * gv.scale;
+	const bh = y1 - y0 + 160.0f32 * gv.scale;
 	let z = gv.aw / bw;
-	if (gv.ah / bh < z) {
-		z = gv.ah / bh;
+	if ((gv.ah - top) / bh < z) {
+		z = (gv.ah - top) / bh;
 	};
 	if (z > 1.0f32) {
 		z = 1.0f32;
@@ -465,7 +468,7 @@ fn fit_camera(gv: *gview) void = {
 	};
 	gv.tzoom = z;
 	gv.tcx = (x0 + x1) / 2.0f32;
-	gv.tcy = (y0 + y1) / 2.0f32;
+	gv.tcy = (y0 + y1) / 2.0f32 - top / 2.0f32 / z;
 };
 
 // Scans the project and builds the graph from scratch.
@@ -473,10 +476,18 @@ fn graph_build(a: *app) void = {
 	const gv = &a.gv;
 	edit_close(a, true);
 	graph::finish(&gv.g);
+	// Filters and layout choices survive a rebuild.
+	const keep_tests = gv.g.hide_tests;
+	const keep_kinds = gv.g.kinds;
+	const keep_folders = gv.g.by_folders;
 	gv.g = graph::new();
+	gv.g.hide_tests = keep_tests;
+	gv.g.kinds = keep_kinds;
+	gv.g.by_folders = keep_folders;
+	gv.g.aspect = 1.7f32 * gv.aw / gv.ah;
+	gv.has_fsel = false;
 	gv.has_sel = false;
 	gv.has_hover = false;
-	gv.focused = false;
 
 	let root = a.root;
 	if (len(root) == 0 && len(cur(a).path) > 0) {
@@ -526,14 +537,31 @@ fn graph_build(a: *app) void = {
 	graph::link(&gv.g);
 	build_cards(gv);
 	graph::place_new(&gv.g);
-	// Let the layout settle before the first frame.
-	graph::step(&gv.g, 30);
+	// Filters, folder layout; the link layout is settled before the first frame.
+	graph::refresh(&gv.g);
+	graph::step(&gv.g, 600);
 	gv.built = true;
 	gv.autofit = true;
 	fit_camera(gv);
 	gv.cx = gv.tcx;
 	gv.cy = gv.tcy;
 	gv.zoom = gv.tzoom;
+	// Debug: LEVERET_GZOOM=0.7 starts zoomed in on one of the files.
+	match (os::getenv("LEVERET_GZOOM")) {
+	case let zs: str =>
+		compute_frames(gv);
+		const fi = if (len(gv.frames) > 4) 4z else 0z;
+		if (len(gv.frames) > 0 && gv.frames[fi].shown) {
+			gv.autofit = false;
+			gv.zoom = if (zs == "1") 1.0f32 else 0.7f32;
+			gv.tzoom = gv.zoom;
+			gv.cx = (gv.frames[fi].x0 + gv.frames[fi].x1) / 2.0f32;
+			gv.cy = gv.frames[fi].y0 + 400.0f32;
+			gv.tcx = gv.cx;
+			gv.tcy = gv.cy;
+		};
+	case => void;
+	};
 };
 
 // Brings the graph up to date with the open documents (their unsaved edits count).
@@ -561,6 +589,9 @@ fn graph_sync(a: *app) void = {
 
 fn graph_enter(a: *app) void = {
 	const gv = &a.gv;
+	if (gv.ah > 1.0f32) {
+		gv.g.aspect = 1.7f32 * gv.aw / gv.ah;
+	};
 	if (!gv.built) {
 		graph_build(a);
 	} else {
@@ -593,6 +624,9 @@ fn in_area(gv: *gview, x: f32, y: f32) bool =
 
 // The card under a screen point (the topmost one), if any.
 fn card_at(gv: *gview, sx: f32, sy: f32) (size | void) = {
+	if (gv.zoom < CARD_ZOOM) {
+		return;
+	};
 	const wx = to_wx(gv, sx);
 	const wy = to_wy(gv, sy);
 	// The selected / edited card is drawn last, so it is topmost.
@@ -614,19 +648,6 @@ fn card_at(gv: *gview, sx: f32, sy: f32) (size | void) = {
 	return;
 };
 
-fn connected(gv: *gview, i: size, j: size) bool = {
-	if (i == j) {
-		return true;
-	};
-	for (let e = 0z; e < len(gv.g.edges); e += 1) {
-		const ed = gv.g.edges[e];
-		if ((ed.from == i && ed.to == j) || (ed.from == j && ed.to == i)) {
-			return true;
-		};
-	};
-	return false;
-};
-
 // ---- text rows (small text of the cards) ----
 
 // A cached row texture for `text`; key identifies the place (node and line) it belongs to.
@@ -635,7 +656,7 @@ fn grow(gv: *gview, ren: *opaque, key: size, text: []u8, lang: *const syntax::la
 	const base = (key * 40503z + 12345z) % ROW_SLOTS;
 	let victim = base;
 	let found = false;
-	for (let k = 0z; k < 4; k += 1) {
+	for (let k = 0z; k < 8; k += 1) {
 		const sl = (base + k) % ROW_SLOTS;
 		const r = &gv.pv.rows[sl];
 		if (r.valid && r.line == key && bytes::equal(r.text, text)) {
@@ -646,13 +667,15 @@ fn grow(gv: *gview, ren: *opaque, key: size, text: []u8, lang: *const syntax::la
 			found = true;
 		};
 	};
+	gv.created += 1;
 	refresh_row(&gv.pv, ren, gv.gfont, victim, key, text, 0);
 	return &gv.pv.rows[victim];
 };
 
-// Draws a row scaled by z; at most max_w pixels wide. col overrides the syntax colors if given.
+// Draws a row scaled by z in ONE draw call (a quad per colored piece, the color is in the
+// vertices); at most max_w pixels wide. col overrides the syntax colors if given.
 fn draw_row_z(
-	ren: *opaque, th: *theme::theme, row: *row_cache,
+	gv: *gview, ren: *opaque, th: *theme::theme, row: *row_cache,
 	x: f32, y: f32, z: f32, max_w: f32, alpha: f32, col: nullable *theme::rgb,
 ) void = {
 	const t = match (row.tex) {
@@ -662,8 +685,10 @@ fn draw_row_z(
 		return;
 	};
 	const limit = max_w / z;
-	const a8 = (clampf(alpha) * 255.0f32): u8;
-	sdl_set_texture_alpha_mod(t, a8);
+	sdl_set_texture_color_mod(t, 255, 255, 255);
+	sdl_set_texture_alpha_mod(t, 255);
+	delete(gv.tv[..]);
+	delete(gv.ti[..]);
 	const n = if (len(row.spans) == 0) 1z else len(row.spans);
 	for (let i = 0z; i < n; i += 1) {
 		let x0 = 0.0f32;
@@ -685,10 +710,23 @@ fn draw_row_z(
 		if (x1 <= x0) {
 			continue;
 		};
-		sdl_set_texture_color_mod(t, c.r, c.g, c.b);
-		const src = frect { x = x0, y = 0.0f32, w = x1 - x0, h = row.h };
-		const dst = frect { x = x + x0 * z, y = y, w = (x1 - x0) * z, h = row.h * z };
-		sdl_render_texture(ren, t, &src, &dst);
+		const base = len(gv.tv): int;
+		const r = (c.r: f32) / 255.0f32;
+		const gg = (c.g: f32) / 255.0f32;
+		const b = (c.b: f32) / 255.0f32;
+		const u0 = x0 / row.w;
+		const u1 = x1 / row.w;
+		const xa = x + x0 * z;
+		const xb = x + x1 * z;
+		const yb = y + row.h * z;
+		append(gv.tv, vertex { x = xa, y = y, r = r, g = gg, b = b, a = alpha, tu = u0, tv = 0.0f32 })!;
+		append(gv.tv, vertex { x = xb, y = y, r = r, g = gg, b = b, a = alpha, tu = u1, tv = 0.0f32 })!;
+		append(gv.tv, vertex { x = xb, y = yb, r = r, g = gg, b = b, a = alpha, tu = u1, tv = 1.0f32 })!;
+		append(gv.tv, vertex { x = xa, y = yb, r = r, g = gg, b = b, a = alpha, tu = u0, tv = 1.0f32 })!;
+		append(gv.ti, [base, base + 1, base + 2, base, base + 2, base + 3]...)!;
+	};
+	if (len(gv.tv) > 0) {
+		sdl_render_geometry(ren, t, &gv.tv[0], len(gv.tv): int, &gv.ti[0], len(gv.ti): int);
 	};
 };
 
@@ -724,7 +762,7 @@ fn gtri(gv: *gview, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, col: t
 	append(gv.eidx, [base, base + 1, base + 2]...)!;
 };
 
-// Point where the ray from the center of a card towards (tx, ty) leaves the card (screen coordinates).
+// Point where the ray from the center of a box towards (tx, ty) leaves the box.
 fn border_point(cx: f32, cy: f32, hw: f32, hh: f32, tx: f32, ty: f32) (f32, f32) = {
 	const dx = tx - cx;
 	const dy = ty - cy;
