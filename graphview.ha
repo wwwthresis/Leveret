@@ -781,14 +781,77 @@ fn border_point(cx: f32, cy: f32, hw: f32, hh: f32, tx: f32, ty: f32) (f32, f32)
 	return (cx + dx * t, cy + dy * t);
 };
 
-fn draw_edges(gv: *gview, th: *theme::theme, ren: *opaque, s: f32) void = {
+// An arrow from box a to box b (screen centers and half sizes), a gentle curve with a head.
+fn arrow_between(
+	gv: *gview, ax: f32, ay: f32, ahw: f32, ahh: f32, bx: f32, by: f32, bhw: f32, bhh: f32,
+	hw: f32, head: f32, col: theme::rgb, alpha: f32,
+) void = {
+	const (p0x, p0y) = border_point(ax, ay, ahw, ahh, bx, by);
+	const (p1x, p1y) = border_point(bx, by, bhw, bhh, ax, ay);
+	const dx = p1x - p0x;
+	const dy = p1y - p0y;
+	const dist = math::sqrtf64((dx * dx + dy * dy + 0.01f32): f64): f32;
+	if (dist < 2.0f32) {
+		return;
+	};
+	const bend = 0.12f32 * dist;
+	const mx = (p0x + p1x) / 2.0f32 - dy / dist * bend;
+	const my = (p0y + p1y) / 2.0f32 + dx / dist * bend;
+	let segs = (dist / 40.0f32): size + 5;
+	if (segs > 28) {
+		segs = 28;
+	};
+	const tx = p1x - mx;
+	const ty = p1y - my;
+	const tl = math::sqrtf64((tx * tx + ty * ty + 0.0001f32): f64): f32;
+	let lx = p0x;
+	let ly = p0y;
+	for (let k = 1z; k <= segs; k += 1) {
+		const t = (k: f32) / (segs: f32);
+		const u1 = 1.0f32 - t;
+		let qx = u1 * u1 * p0x + 2.0f32 * u1 * t * mx + t * t * p1x;
+		let qy = u1 * u1 * p0y + 2.0f32 * u1 * t * my + t * t * p1y;
+		if (k == segs) {
+			qx = p1x - tx / tl * head * 0.8f32;
+			qy = p1y - ty / tl * head * 0.8f32;
+		};
+		gquad(gv, lx, ly, qx, qy, hw, col, alpha);
+		lx = qx;
+		ly = qy;
+	};
+	const ux = tx / tl;
+	const uy = ty / tl;
+	const hx = p1x - ux * head;
+	const hy = p1y - uy * head;
+	gtri(gv, p1x, p1y, hx - uy * head * 0.45f32, hy + ux * head * 0.45f32, hx + uy * head * 0.45f32, hy - ux * head * 0.45f32, col, alpha);
+};
+
+fn flush_edges(gv: *gview, ren: *opaque) void = {
+	if (len(gv.ev) > 0) {
+		sdl_render_geometry(ren, null, &gv.ev[0], len(gv.ev): int, &gv.eidx[0], len(gv.eidx): int);
+	};
 	delete(gv.ev[..]);
 	delete(gv.eidx[..]);
+};
+
+fn on_screen(gv: *gview, x0: f32, y0: f32, x1: f32, y1: f32) bool = {
+	const minx = if (x0 < x1) x0 else x1;
+	const maxx = if (x0 < x1) x1 else x0;
+	const miny = if (y0 < y1) y0 else y1;
+	const maxy = if (y0 < y1) y1 else y0;
+	return !(maxx < gv.ax || minx > gv.ax + gv.aw || maxy < gv.ay || miny > gv.ay + gv.ah);
+};
+
+// Links between single cards: all of them (detail) or only the ones of the focused card.
+fn draw_card_edges(gv: *gview, th: *theme::theme, ren: *opaque, detail: bool, has_hot: bool, hot: size) void = {
+	const s = gv.scale;
 	const z = gv.zoom;
-	const focus = if (gv.has_sel) gv.sel else if (gv.has_hover) gv.hover else 0z;
-	const has_focus = gv.has_sel || gv.has_hover;
 	for (let e = 0z; e < len(gv.g.edges); e += 1) {
 		const ed = gv.g.edges[e];
+		const is_hot = has_hot && (ed.from == hot || ed.to == hot);
+		if (!detail && !is_hot) {
+			continue;
+		};
 		const na = &gv.g.nodes[ed.from];
 		const nb = &gv.g.nodes[ed.to];
 		if (na.hidden || nb.hidden) {
@@ -798,65 +861,109 @@ fn draw_edges(gv: *gview, th: *theme::theme, ren: *opaque, s: f32) void = {
 		const ay = to_sy(gv, na.y);
 		const bx = to_sx(gv, nb.x);
 		const by = to_sy(gv, nb.y);
-		// Cull edges that are completely outside of the area.
-		const minx = if (ax < bx) ax else bx;
-		const maxx = if (ax < bx) bx else ax;
-		const miny = if (ay < by) ay else by;
-		const maxy = if (ay < by) by else ay;
-		if (maxx < gv.ax || minx > gv.ax + gv.aw || maxy < gv.ay || miny > gv.ay + gv.ah) {
+		if (!on_screen(gv, ax, ay, bx, by)) {
 			continue;
 		};
-		const hot = has_focus && (ed.from == focus || ed.to == focus);
-		let alpha = 0.30f32;
-		if (has_focus) {
-			alpha = if (hot) 0.95f32 else 0.07f32;
+		// Without a focused card only links between cards that are both on the screen are drawn;
+		// links that run off to far away files would only cover the picture with lines.
+		if (!is_hot && !(in_area(gv, ax, ay) && in_area(gv, bx, by))) {
+			continue;
 		};
-		const col = if (hot) th.accent else kind_color(th, if (gv.g.nodes[ed.to].kind == graph::nkind::TYPE) (syntax::kind::TYPE: u8) else (syntax::kind::FUNCTION: u8));
-		const (p0x, p0y) = border_point(ax, ay, na.w * z / 2.0f32 + 3.0f32 * z, na.h * z / 2.0f32 + 3.0f32 * z, bx, by);
-		const (p1x, p1y) = border_point(bx, by, nb.w * z / 2.0f32 + 5.0f32 * z, nb.h * z / 2.0f32 + 5.0f32 * z, ax, ay);
-		const dx = p1x - p0x;
-		const dy = p1y - p0y;
-		const dist = math::sqrtf64((dx * dx + dy * dy + 0.01f32): f64): f32;
-		const bend = (if (ed.from < ed.to) 0.16f32 else -0.16f32) * dist;
-		const mx = (p0x + p1x) / 2.0f32 - dy / dist * bend;
-		const my = (p0y + p1y) / 2.0f32 + dx / dist * bend;
-		let hw = (if (hot) 1.6f32 else 1.0f32) * s * (if (z < 0.5f32) 0.5f32 + z else 1.0f32);
+		let alpha = 0.32f32;
+		if (has_hot) {
+			alpha = if (is_hot) 0.95f32 else 0.06f32;
+		};
+		const col = if (is_hot) th.accent else node_color(gv, th, ed.to);
+		let hw = (if (is_hot) 1.7f32 else 1.0f32) * s * (if (z < 0.5f32) 0.5f32 + z else 1.0f32);
 		if (hw < 0.6f32) {
 			hw = 0.6f32;
 		};
-		let segs = (dist / (26.0f32 * s)): size + 6;
-		if (segs > 40) {
-			segs = 40;
-		};
-		const tx = p1x - mx;
-		const ty = p1y - my;
-		const tl = math::sqrtf64((tx * tx + ty * ty + 0.0001f32): f64): f32;
-		const ah = 12.0f32 * s * (if (z < 0.6f32) 0.6f32 + z * 0.5f32 else 1.0f32);
-		// The curve stops a bit before the arrow tip.
-		let lx = p0x;
-		let ly = p0y;
-		for (let k = 1z; k <= segs; k += 1) {
-			let t = (k: f32) / (segs: f32);
-			const u1 = 1.0f32 - t;
-			let qx = u1 * u1 * p0x + 2.0f32 * u1 * t * mx + t * t * p1x;
-			let qy = u1 * u1 * p0y + 2.0f32 * u1 * t * my + t * t * p1y;
-			if (k == segs) {
-				qx = p1x - tx / tl * ah * 0.8f32;
-				qy = p1y - ty / tl * ah * 0.8f32;
-			};
-			gquad(gv, lx, ly, qx, qy, hw, col, alpha);
-			lx = qx;
-			ly = qy;
-		};
-		// Arrow head.
-		const ux = tx / tl;
-		const uy = ty / tl;
-		const bxx = p1x - ux * ah;
-		const byy = p1y - uy * ah;
-		gtri(gv, p1x, p1y, bxx - uy * ah * 0.45f32, byy + ux * ah * 0.45f32, bxx + uy * ah * 0.45f32, byy - ux * ah * 0.45f32, col, if (alpha < 0.5f32) alpha + 0.2f32 else alpha);
+		const head = 12.0f32 * s * (if (z < 0.6f32) 0.6f32 + z * 0.5f32 else 1.0f32);
+		arrow_between(gv, ax, ay, na.w * z / 2.0f32 + 3.0f32 * z, na.h * z / 2.0f32 + 3.0f32 * z,
+			bx, by, nb.w * z / 2.0f32 + 5.0f32 * z, nb.h * z / 2.0f32 + 5.0f32 * z, hw, head, col, alpha);
 	};
-	if (len(gv.ev) > 0) {
-		sdl_render_geometry(ren, null, &gv.ev[0], len(gv.ev): int, &gv.eidx[0], len(gv.eidx): int);
+	flush_edges(gv, ren);
+};
+
+// Arrows between whole files; the thicker, the more links.
+fn draw_file_edges(gv: *gview, th: *theme::theme, ren: *opaque, has_hot: bool, hot_file: size) void = {
+	const nf = len(gv.g.files);
+	if (nf == 0 || nf > 400) {
+		return;
+	};
+	if (len(gv.fw) != nf * nf) {
+		free(gv.fw);
+		gv.fw = alloc([0.0f32...], nf * nf)!;
+	} else {
+		for (let i = 0z; i < len(gv.fw); i += 1) {
+			gv.fw[i] = 0.0f32;
+		};
+	};
+	for (let e = 0z; e < len(gv.g.edges); e += 1) {
+		const na = &gv.g.nodes[gv.g.edges[e].from];
+		const nb = &gv.g.nodes[gv.g.edges[e].to];
+		if (na.hidden || nb.hidden || na.file == nb.file) {
+			continue;
+		};
+		gv.fw[na.file * nf + nb.file] += 1.0f32;
+	};
+	const s = gv.scale;
+	const z = gv.zoom;
+	let pairs = 0z;
+	for (let i = 0z; i < len(gv.fw); i += 1) {
+		if (gv.fw[i] > 0.0f32) {
+			pairs += 1;
+		};
+	};
+	// Keep the strongest links only (about 36 arrows at most).
+	let min_w = 1.0f32;
+	for (let tries = 0z; tries < 14 && pairs > 14 && !has_hot; tries += 1) {
+		min_w = if (min_w < 3.0f32) min_w + 1.0f32 else min_w * 1.5f32;
+		pairs = 0;
+		for (let i = 0z; i < len(gv.fw); i += 1) {
+			if (gv.fw[i] >= min_w) {
+				pairs += 1;
+			};
+		};
+	};
+	for (let i = 0z; i < nf; i += 1) {
+		for (let j = 0z; j < nf; j += 1) {
+			const w = gv.fw[i * nf + j];
+			if (w == 0.0f32 || !gv.frames[i].shown || !gv.frames[j].shown) {
+				continue;
+			};
+			const fa = &gv.frames[i];
+			const fb = &gv.frames[j];
+			const ax = to_sx(gv, (fa.x0 + fa.x1) / 2.0f32);
+			const ay = to_sy(gv, (fa.y0 + fa.y1) / 2.0f32);
+			const bx = to_sx(gv, (fb.x0 + fb.x1) / 2.0f32);
+			const by = to_sy(gv, (fb.y0 + fb.y1) / 2.0f32);
+			if (!on_screen(gv, ax, ay, bx, by)) {
+				continue;
+			};
+			// Without a focused file only the strongest links are drawn, so the overview stays readable;
+			// with one, all its links (and nothing else).
+			if (has_hot && i != hot_file && j != hot_file) {
+				continue;
+			};
+			if (!has_hot && w < min_w) {
+				continue;
+			};
+			let hw = (0.9f32 + 0.22f32 * math::sqrtf64(w: f64): f32) * s;
+			if (hw > 3.2f32 * s) {
+				hw = 3.2f32 * s;
+			};
+			if (z < 0.3f32) {
+				hw *= 1.5f32;
+			};
+			arrow_between(gv, ax, ay, (fa.x1 - fa.x0) * z / 2.0f32, (fa.y1 - fa.y0) * z / 2.0f32,
+				bx, by, (fb.x1 - fb.x0) * z / 2.0f32 + 4.0f32 * s, (fb.y1 - fb.y0) * z / 2.0f32 + 4.0f32 * s,
+				hw, (9.0f32 + 2.0f32 * hw / s) * s, th.accent, if (has_hot) 0.85f32 else 0.40f32);
+		};
+	};
+	flush_edges(gv, ren);
+};
+
 	};
 };
 
