@@ -19,14 +19,20 @@ use theme;
 def NLINES: size = 7;
 def MAX_FILES: size = 300;
 def MAX_FILE_BYTES: size = 400000;
-def MIN_ZOOM: f32 = 0.08f32;
+def MIN_ZOOM: f32 = 0.02f32;
 def MAX_ZOOM: f32 = 2.5f32;
-def ROW_SLOTS: size = 1024;
+def ROW_SLOTS: size = 3072;
+// Below this zoom cards are not drawn at all: only file frames, names and links between files.
+def CARD_ZOOM: f32 = 0.16f32;
+// Up to this many cards on the screen all their links are drawn; otherwise only the links of the
+// selected card and arrows between files.
+def DETAIL_CARDS: size = 60;
 
 type drag_kind = enum {
 	NONE,
 	PAN,
 	NODE,
+	FILE,
 	TEXT,
 };
 
@@ -35,8 +41,35 @@ type card = struct {
 	lines: [][]u8,
 	// Number of source lines that are not shown.
 	more: size,
+	// "file.ha:12" and "... 5 more lines", built once.
+	label: str,
+	more_msg: str,
 	w: f32,
 	h: f32,
+};
+
+// A file frame as it was drawn in the last frame (screen coordinates for hit tests).
+type gbox = struct {
+	shown: bool,
+	x0: f32,
+	y0: f32,
+	x1: f32,
+	y1: f32,
+};
+
+type frame = struct {
+	shown: bool,
+	// World box (with padding).
+	x0: f32,
+	y0: f32,
+	x1: f32,
+	y1: f32,
+	// Screen box of the draggable title strip.
+	hx0: f32,
+	hy0: f32,
+	hx1: f32,
+	hy1: f32,
+	count: size,
 };
 
 type gview = struct {
@@ -62,8 +95,13 @@ type gview = struct {
 
 	// While the layout settles the camera keeps the whole graph in view, until the user moves it.
 	autofit: bool,
-	// Focus mode: only the selected node and its neighbours are shown.
-	focused: bool,
+	// Cards and frames take their color from the file instead of the kind of the symbol.
+	color_file: bool,
+	// A selected file frame (click on its title).
+	has_fsel: bool,
+	fsel: size,
+	fcolors: []theme::rgb,
+	groups: []gbox,
 	drag: drag_kind,
 	drag_node: size,
 	grab_x: f32,
@@ -91,6 +129,20 @@ type gview = struct {
 	edv: view,
 	edcv: canvas,
 
+	frames: []frame,
+	near: []bool,
+	vis: []size,
+	fw: []f32,
+	drag_file: size,
+	dragged: bool,
+	// Text geometry, reused every frame.
+	tv: []vertex,
+	ti: []int,
+	// Performance counters (LEVERET_PERF=1 prints them).
+	perf: bool,
+	perf_n: size,
+	perf_ns: u64,
+	created: size,
 	// Edge geometry, reused every frame.
 	ev: []vertex,
 	eidx: []int,
@@ -117,10 +169,14 @@ fn gview_new(font: *opaque, scale: f32) gview = {
 		tzoom = 1.0f32,
 		ax = 0.0f32,
 		ay = 0.0f32,
-		aw = 100.0f32,
-		ah = 100.0f32,
+		aw = 1000.0f32,
+		ah = 620.0f32,
 		autofit = true,
-		focused = false,
+		color_file = false,
+		has_fsel = false,
+		fsel = 0,
+		fcolors = [],
+		groups = [],
 		drag = drag_kind::NONE,
 		drag_node = 0,
 		grab_x = 0.0f32,
@@ -148,6 +204,18 @@ fn gview_new(font: *opaque, scale: f32) gview = {
 		},
 		ev = [],
 		eidx = [],
+		frames = [],
+		near = [],
+		vis = [],
+		fw = [],
+		drag_file = 0,
+		dragged = false,
+		tv = [],
+		ti = [],
+		perf = os::getenv("LEVERET_PERF") is str,
+		perf_n = 0,
+		perf_ns = 0,
+		created = 0,
 		scale = scale,
 	};
 };
@@ -158,6 +226,8 @@ fn free_cards(gv: *gview) void = {
 			free(gv.cards[i].lines[j]);
 		};
 		free(gv.cards[i].lines);
+		free(gv.cards[i].label);
+		free(gv.cards[i].more_msg);
 	};
 	delete(gv.cards[..]);
 };
@@ -172,6 +242,14 @@ fn gview_finish(gv: *gview) void = {
 	ttf_close_font(gv.gfont);
 	free(gv.ev);
 	free(gv.eidx);
+	free(gv.frames);
+	free(gv.fcolors);
+	free(gv.groups);
+	free(gv.near);
+	free(gv.vis);
+	free(gv.fw);
+	free(gv.tv);
+	free(gv.ti);
 	if (len(gv.root) > 0) {
 		free(gv.root);
 	};
@@ -358,10 +436,17 @@ fn build_cards(gv: *gview) void = {
 			w = 460.0f32 * s;
 		};
 		const h = hh + 6.0f32 * s + (rows: f32) * gv.g_lh + 10.0f32 * s;
-		append(gv.cards, card { lines = lines, more = more, w = w, h = h })!;
+		const label = fmt::asprintf("{}:{}", paths::basename(gv.g.files[gv.g.nodes[i].file].path), gv.g.nodes[i].line + 1)!;
+		const more_msg = fmt::asprintf("... {} more lines", more)!;
+		append(gv.cards, card { lines = lines, more = more, label = label, more_msg = more_msg, w = w, h = h })!;
 		gv.g.nodes[i].w = w;
 		gv.g.nodes[i].h = h;
 	};
+};
+
+fn gview_resize(gv: *gview) void = {
+	build_cards(gv);
+	graph::refresh(&gv.g);
 };
 
 fn fit_camera(gv: *gview) void = {
