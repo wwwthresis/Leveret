@@ -964,6 +964,314 @@ fn draw_file_edges(gv: *gview, th: *theme::theme, ren: *opaque, has_hot: bool, h
 	flush_edges(gv, ren);
 };
 
+// ---- frames ----
+
+fn base_name(p: str) str = paths::basename(p);
+
+fn hash_str(s: str) u32 = {
+	let h = 2166136261u32;
+	const b = strings::toutf8(s);
+	for (let i = 0z; i < len(b); i += 1) {
+		h = (h ^ (b[i]: u32)) * 16777619u32;
+	};
+	return h;
+};
+
+// A pleasant color for a file: hue from the path, fixed saturation and brightness.
+fn hsv_color(hue: f32, sat: f32, val: f32) theme::rgb = {
+	const h = hue / 60.0f32;
+	const i = math::floorf64(h: f64): f32;
+	const f = h - i;
+	const p = val * (1.0f32 - sat);
+	const q = val * (1.0f32 - sat * f);
+	const t = val * (1.0f32 - sat * (1.0f32 - f));
+	let r = val;
+	let g = t;
+	let b = p;
+	switch ((i: int) % 6) {
+	case 1 =>
+		r = q; g = val; b = p;
+	case 2 =>
+		r = p; g = val; b = t;
+	case 3 =>
+		r = p; g = q; b = val;
+	case 4 =>
+		r = t; g = p; b = val;
+	case 5 =>
+		r = val; g = p; b = q;
+	case => void;
+	};
+	return theme::rgb { r = (r * 255.0f32): u8, g = (g * 255.0f32): u8, b = (b * 255.0f32): u8 };
+};
+
+fn file_color(gv: *gview, fi: size) theme::rgb = {
+	if (len(gv.fcolors) != len(gv.g.files)) {
+		free(gv.fcolors);
+		gv.fcolors = [];
+		for (let i = 0z; i < len(gv.g.files); i += 1) {
+			const hue = ((hash_str(gv.g.files[i].path) % 360u32): f32);
+			append(gv.fcolors, hsv_color(hue, 0.55f32, 0.92f32))!;
+		};
+	};
+	return gv.fcolors[fi];
+};
+
+fn node_color(gv: *gview, th: *theme::theme, i: size) theme::rgb = {
+	const n = &gv.g.nodes[i];
+	if (gv.color_file) {
+		return file_color(gv, n.file);
+	};
+	return kind_color(th, if (n.kind == graph::nkind::TYPE) (syntax::kind::TYPE: u8) else (syntax::kind::FUNCTION: u8));
+};
+
+// Name shown on a frame: the path relative to the project folder.
+// Name of a folder relative to the project folder.
+fn folder_title(gv: *gview, dir: str) str = {
+	if (dir == gv.root || len(dir) == 0) {
+		return "(project root)";
+	};
+	if (len(gv.root) > 0 && strings::hasprefix(dir, gv.root)) {
+		const rest = strings::sub(dir, len(gv.root), strings::end);
+		if (strings::hasprefix(rest, "/")) {
+			return strings::sub(rest, 1, strings::end);
+		};
+	};
+	return dir;
+};
+
+fn frame_title(gv: *gview, path: str) str = {
+	if (len(gv.root) > 0 && strings::hasprefix(path, gv.root)) {
+		const rest = strings::sub(path, len(gv.root), strings::end);
+		if (strings::hasprefix(rest, "/")) {
+			return strings::sub(rest, 1, strings::end);
+		};
+	};
+	return base_name(path);
+};
+
+// World boxes of all file frames (from their shown cards), one pass over the nodes.
+fn compute_frames(gv: *gview) void = {
+	const nf = len(gv.g.files);
+	if (len(gv.frames) != nf) {
+		free(gv.frames);
+		gv.frames = alloc([frame {
+			shown = false, x0 = 0.0f32, y0 = 0.0f32, x1 = 0.0f32, y1 = 0.0f32,
+			hx0 = 0.0f32, hy0 = 0.0f32, hx1 = 0.0f32, hy1 = 0.0f32, count = 0,
+		}...], nf)!;
+	};
+	for (let i = 0z; i < nf; i += 1) {
+		gv.frames[i].shown = false;
+		gv.frames[i].count = 0;
+	};
+	for (let i = 0z; i < len(gv.g.nodes); i += 1) {
+		const n = &gv.g.nodes[i];
+		if (n.hidden) {
+			continue;
+		};
+		const f = &gv.frames[n.file];
+		const x0 = n.x - n.w / 2.0f32;
+		const y0 = n.y - n.h / 2.0f32;
+		const x1 = n.x + n.w / 2.0f32;
+		const y1 = n.y + n.h / 2.0f32;
+		if (!f.shown) {
+			f.shown = true;
+			f.x0 = x0;
+			f.y0 = y0;
+			f.x1 = x1;
+			f.y1 = y1;
+		} else {
+			f.x0 = if (x0 < f.x0) x0 else f.x0;
+			f.y0 = if (y0 < f.y0) y0 else f.y0;
+			f.x1 = if (x1 > f.x1) x1 else f.x1;
+			f.y1 = if (y1 > f.y1) y1 else f.y1;
+		};
+		f.count += 1;
+	};
+	const ng = len(gv.g.group_names);
+	if (len(gv.groups) != ng) {
+		free(gv.groups);
+		gv.groups = alloc([gbox { shown = false, x0 = 0.0f32, y0 = 0.0f32, x1 = 0.0f32, y1 = 0.0f32 }...], ng)!;
+	};
+	for (let k = 0z; k < ng; k += 1) {
+		gv.groups[k].shown = false;
+	};
+	const s = gv.scale;
+	for (let i = 0z; i < nf; i += 1) {
+		const f = &gv.frames[i];
+		if (f.shown) {
+			f.x0 -= graph::FRAME_PAD;
+			f.x1 += graph::FRAME_PAD;
+			f.y0 -= graph::FRAME_TOP;
+			f.y1 += graph::FRAME_PAD;
+			const k = gv.g.files[i].group;
+			if (gv.g.by_folders && k < ng) {
+				const b = &gv.groups[k];
+				if (!b.shown) {
+					b.shown = true;
+					b.x0 = f.x0;
+					b.y0 = f.y0;
+					b.x1 = f.x1;
+					b.y1 = f.y1;
+				} else {
+					b.x0 = if (f.x0 < b.x0) f.x0 else b.x0;
+					b.y0 = if (f.y0 < b.y0) f.y0 else b.y0;
+					b.x1 = if (f.x1 > b.x1) f.x1 else b.x1;
+					b.y1 = if (f.y1 > b.y1) f.y1 else b.y1;
+				};
+			};
+		};
+	};
+	if (s < 0.0f32) {
+		return;
+	};
+};
+
+// Folder containers with the folder name: the structure of the project.
+fn draw_group_boxes(a: *app, full: *canvas, th: *theme::theme) void = {
+	const gv = &a.gv;
+	const u = &a.u;
+	const s = gv.scale;
+	const z = gv.zoom;
+	if (!gv.g.by_folders) {
+		return;
+	};
+	for (let k = 0z; k < len(gv.groups); k += 1) {
+		const b = &gv.groups[k];
+		if (!b.shown) {
+			continue;
+		};
+		const pad = 56.0f32;
+		const top = group_top(gv);
+		const x = to_sx(gv, b.x0 - pad);
+		const y = to_sy(gv, b.y0 - top);
+		const w = (b.x1 - b.x0 + 2.0f32 * pad) * z;
+		const h = (b.y1 - b.y0 + top + pad) * z;
+		if (x > gv.ax + gv.aw || y > gv.ay + gv.ah || x + w < gv.ax || y + h < gv.ay) {
+			continue;
+		};
+		rrect(u, full.ren, x, y, w, h, 26.0f32 * s * z, th.fg, 0.05f32);
+		rrect(u, full.ren, x + 1.5f32 * s, y + 1.5f32 * s, w - 3.0f32 * s, h - 3.0f32 * s, 26.0f32 * s * z, panel_color(th, 0.03f32), 0.55f32);
+	};
+};
+
+fn group_labz(z: f32) f32 = if (z > 1.0f32) z * 1.2f32 else 1.5f32;
+
+// Top band of a folder container (world units): tall enough for its name at any zoom.
+fn group_top(gv: *gview) f32 = {
+	const labz = group_labz(gv.zoom);
+	let t = (gv.g_lh * labz + 26.0f32 * gv.scale) / gv.zoom;
+	if (t < 170.0f32) {
+		t = 170.0f32;
+	};
+	if (t > 300.0f32) {
+		t = 300.0f32;
+	};
+	return t;
+};
+
+// Folder names, drawn over the frames.
+fn draw_group_labels(a: *app, full: *canvas, th: *theme::theme) void = {
+	const gv = &a.gv;
+	const u = &a.u;
+	const s = gv.scale;
+	const z = gv.zoom;
+	if (!gv.g.by_folders) {
+		return;
+	};
+	const labz = group_labz(z);
+	const top = group_top(gv);
+	for (let k = 0z; k < len(gv.groups); k += 1) {
+		const b = &gv.groups[k];
+		if (!b.shown) {
+			continue;
+		};
+		const x = to_sx(gv, b.x0 - 56.0f32);
+		const y = to_sy(gv, b.y0 - top);
+		const w = (b.x1 - b.x0 + 112.0f32) * z;
+		if (x > gv.ax + gv.aw || y > gv.ay + gv.ah || x + w < gv.ax || y + top * z < gv.ay) {
+			continue;
+		};
+		const name = folder_title(gv, gv.g.group_names[k]);
+		const row = grow(gv, full.ren, 9000000 + k * 4, strings::toutf8(name), plain_lang());
+		let sc = labz;
+		const maxw = w - 40.0f32 * s;
+		if (maxw < 30.0f32 * s) {
+			continue;
+		};
+		if (row.w * sc > maxw) {
+			sc = maxw / row.w;
+		};
+		const ly = y - gv.g_lh * sc - 2.0f32 * s;
+		rrect(u, full.ren, x + 12.0f32 * s, ly - 2.0f32 * s, row.w * sc + 20.0f32 * s, gv.g_lh * sc + 6.0f32 * s, 8.0f32 * s, panel_color(th, 0.10f32), 0.8f32);
+		draw_row_z(gv, full.ren, th, row, x + 22.0f32 * s, ly, sc, maxw, 0.95f32, &th.accent);
+	};
+};
+
+// Frames of files.
+fn draw_frame_boxes(a: *app, full: *canvas, th: *theme::theme) void = {
+	const gv = &a.gv;
+	const u = &a.u;
+	const s = gv.scale;
+	const z = gv.zoom;
+	for (let i = 0z; i < len(gv.frames); i += 1) {
+		const f = &gv.frames[i];
+		if (!f.shown) {
+			continue;
+		};
+		const x = to_sx(gv, f.x0);
+		const y = to_sy(gv, f.y0);
+		const w = (f.x1 - f.x0) * z;
+		const h = (f.y1 - f.y0) * z;
+		if (x > gv.ax + gv.aw || y > gv.ay + gv.ah || x + w < gv.ax || y + h < gv.ay) {
+			continue;
+		};
+		const r = 18.0f32 * s * z;
+		const tint = file_color(gv, i);
+		const sel = gv.has_fsel && gv.fsel == i;
+		rrect(u, full.ren, x, y, w, h, r, if (sel) th.accent else tint, if (sel) 0.9f32 else if (gv.color_file) 0.55f32 else 0.16f32);
+		rrect(u, full.ren, x + 1.5f32 * s, y + 1.5f32 * s, w - 3.0f32 * s, h - 3.0f32 * s, r, panel_color(th, 0.045f32), 0.94f32);
+	};
+};
+
+// File names, drawn over the cards.
+fn draw_frame_labels(a: *app, full: *canvas, th: *theme::theme) void = {
+	const gv = &a.gv;
+	const u = &a.u;
+	const s = gv.scale;
+	const z = gv.zoom;
+	const labz = if (z > 0.9f32) z else 0.9f32;
+	for (let i = 0z; i < len(gv.frames); i += 1) {
+		const f = &gv.frames[i];
+		if (!f.shown) {
+			continue;
+		};
+		const x = to_sx(gv, f.x0);
+		const y = to_sy(gv, f.y0);
+		const w = (f.x1 - f.x0) * z;
+		const h = (f.y1 - f.y0) * z;
+		f.hx0 = x;
+		f.hy0 = y;
+		f.hx1 = x + w;
+		f.hy1 = y + (if (graph::FRAME_TOP * z > gv.g_lh * labz + 10.0f32 * s) graph::FRAME_TOP * z else gv.g_lh * labz + 10.0f32 * s);
+		if (x > gv.ax + gv.aw || y > gv.ay + gv.ah || x + w < gv.ax || y + h < gv.ay) {
+			continue;
+		};
+		const title = frame_title(gv, gv.g.files[i].path);
+		const row = grow(gv, full.ren, 8000000 + i * 4, strings::toutf8(title), plain_lang());
+		let lw = row.w * labz;
+		const maxw = w - 20.0f32 * s;
+		if (maxw < 24.0f32 * s) {
+			continue;
+		};
+		let sc = labz;
+		if (lw > maxw) {
+			sc = labz * maxw / lw;
+			lw = maxw;
+		};
+		const ly = y + 6.0f32 * s * labz;
+		const hot = (gv.drag == drag_kind::FILE && gv.drag_file == i) || (gv.has_fsel && gv.fsel == i);
+		rrect(u, full.ren, x + 8.0f32 * s, ly - 3.0f32 * s, lw + 16.0f32 * s, gv.g_lh * sc + 8.0f32 * s, 8.0f32 * s, panel_color(th, 0.12f32), if (hot) 0.98f32 else 0.86f32);
+		draw_row_z(gv, full.ren, th, row, x + 16.0f32 * s, ly + s, sc, lw + 2.0f32, 0.96f32, if (hot) &th.accent else &th.fg);
 	};
 };
 
