@@ -1277,8 +1277,6 @@ fn draw_frame_labels(a: *app, full: *canvas, th: *theme::theme) void = {
 
 // ---- cards ----
 
-fn base_name(p: str) str = paths::basename(p);
-
 fn draw_card(a: *app, full: *canvas, th: *theme::theme, i: size, dim: bool) void = {
 	const gv = &a.gv;
 	const u = &a.u;
@@ -1286,25 +1284,21 @@ fn draw_card(a: *app, full: *canvas, th: *theme::theme, i: size, dim: bool) void
 	const s = gv.scale;
 	const z = gv.zoom;
 	const n = &gv.g.nodes[i];
-	if (n.hidden) {
-		return;
-	}; 
 	const x = to_sx(gv, n.x - n.w / 2.0f32);
 	const y = to_sy(gv, n.y - n.h / 2.0f32);
 	const w = n.w * z;
 	const h = n.h * z;
-	if (x > gv.ax + gv.aw || y > gv.ay + gv.ah || x + w < gv.ax || y + h < gv.ay) {
-		return;
-	};
 	const selected = gv.has_sel && gv.sel == i;
 	const hovered = gv.has_hover && gv.hover == i;
 	const editing = gv.editing && gv.edit_node == i;
-	const kcol = kind_color(th, if (n.kind == graph::nkind::TYPE) (syntax::kind::TYPE: u8) else (syntax::kind::FUNCTION: u8));
-	const k = if (dim) 0.35f32 else 1.0f32;
+	const kcol = node_color(gv, th, i);
+	const k = if (dim) 0.4f32 else 1.0f32;
 	const r = 10.0f32 * s * z;
 
-	rrect(u, ren, x + 3.0f32 * s * z, y + 6.0f32 * s * z, w, h, r, theme::rgb { r = 0, g = 0, b = 0 }, 0.30f32 * k);
-	let edge_a = 0.25f32;
+	if (z >= 0.3f32) {
+		rrect(u, ren, x + 3.0f32 * s * z, y + 6.0f32 * s * z, w, h, r, theme::rgb { r = 0, g = 0, b = 0 }, 0.28f32 * k);
+	};
+	let edge_a = 0.22f32;
 	if (hovered) {
 		edge_a = 0.6f32;
 	};
@@ -1313,13 +1307,13 @@ fn draw_card(a: *app, full: *canvas, th: *theme::theme, i: size, dim: bool) void
 	};
 	const ecol = if (selected) th.accent else kcol;
 	rrect(u, ren, x - 1.5f32 * s * z, y - 1.5f32 * s * z, w + 3.0f32 * s * z, h + 3.0f32 * s * z, r + 1.5f32, ecol, edge_a * k);
-	rrect(u, ren, x, y, w, h, r, panel_color(th, 0.07f32), 0.985f32);
+	rrect(u, ren, x, y, w, h, r, panel_color(th, 0.075f32), 0.985f32);
 
 	const hh = (gv.g_lh + 12.0f32 * s) * z;
 	rrect(u, ren, x, y, w, hh, r, kcol, 0.16f32 * k);
 
-	// Details only when the card is big enough to read.
-	if (z < 0.22f32) {
+	// Names only when the card is big enough to read.
+	if (z < 0.26f32) {
 		return;
 	};
 	const lang = gv.g.files[n.file].lang;
@@ -1328,45 +1322,43 @@ fn draw_card(a: *app, full: *canvas, th: *theme::theme, i: size, dim: bool) void
 	const inner = w - 2.0f32 * pad;
 	const kind_txt = if (n.kind == graph::nkind::TYPE) "type" else "fn";
 	const kr = grow(gv, ren, i * 16 + 0, strings::toutf8(kind_txt), plain_lang());
-	draw_row_z(ren, th, kr, x + pad, ty, z, inner, 0.95f32 * k, &kcol);
+	draw_row_z(gv, ren, th, kr, x + pad, ty, z, inner, 0.95f32 * k, &kcol);
 	const kw = kr.w * z + 8.0f32 * s * z;
 	const nr = grow(gv, ren, i * 16 + 1, strings::toutf8(n.name), plain_lang());
-	draw_row_z(ren, th, nr, x + pad + kw, ty, z, inner - kw, k, &th.fg);
+	draw_row_z(gv, ren, th, nr, x + pad + kw, ty, z, inner - kw, k, &th.fg);
+	if (z < 0.42f32) {
+		return;
+	};
 	// File and line, right aligned if there is room.
-	const label = fmt::asprintf("{}:{}", base_name(gv.g.files[n.file].path), n.line + 1)!;
-	defer free(label);
-	const fr = grow(gv, ren, i * 16 + 2, strings::toutf8(label), plain_lang());
+	const card = &gv.cards[i];
+	const fr = grow(gv, ren, i * 16 + 2, strings::toutf8(card.label), plain_lang());
 	const fx = x + w - pad - fr.w * z;
 	if (fx > x + pad + kw + nr.w * z + 14.0f32 * s * z) {
 		const dimc = mix(th.fg, th.bg, 0.55f32);
-		draw_row_z(ren, th, fr, fx, ty, z, fr.w * z + 1.0f32, k, &dimc);
+		draw_row_z(gv, ren, th, fr, fx, ty, z, fr.w * z + 1.0f32, k, &dimc);
 	};
 	if (n.pinned) {
 		rrect(u, ren, x + w - 9.0f32 * s * z, y + 5.0f32 * s * z, 5.0f32 * s * z, 5.0f32 * s * z, 2.5f32 * s * z, th.accent, 0.9f32 * k);
 	};
-
 	if (editing && gv.ex > 0.5f32) {
 		return;
 	};
-	if (z < 0.42f32) {
+	if (z < 0.5f32) {
 		return;
 	};
 	// Code preview.
 	let ly = y + hh + 6.0f32 * s * z;
-	const card = &gv.cards[i];
 	for (let j = 0z; j < len(card.lines); j += 1) {
 		if (len(card.lines[j]) > 0) {
 			const row = grow(gv, ren, i * 16 + 3 + j, card.lines[j], lang);
-			draw_row_z(ren, th, row, x + pad, ly, z, inner, 0.92f32 * k, null);
+			draw_row_z(gv, ren, th, row, x + pad, ly, z, inner, 0.92f32 * k, null);
 		};
 		ly += gv.g_lh * z;
 	};
 	if (card.more > 0) {
-		const msg = fmt::asprintf("... {} more lines", card.more)!;
-		defer free(msg);
-		const mr = grow(gv, ren, i * 16 + 3 + NLINES, strings::toutf8(msg), plain_lang());
+		const mr = grow(gv, ren, i * 16 + 3 + NLINES, strings::toutf8(card.more_msg), plain_lang());
 		const dimc = mix(th.fg, th.bg, 0.5f32);
-		draw_row_z(ren, th, mr, x + pad, ly, z, inner, k, &dimc);
+		draw_row_z(gv, ren, th, mr, x + pad, ly, z, inner, k, &dimc);
 	};
 };
 
@@ -1437,14 +1429,14 @@ fn draw_overlay(a: *app, full: *canvas, th: *theme::theme) void = {
 
 	// Buttons, top right. If there is no room next to the chip, the least important ones go.
 	let labels: [6]str = ["Refresh", "Re-layout", "Fit", "Focus", "Open in tab", "Edit"];
-	if (gv.focused) {
+	if (gv.g.focused) {
 		labels[3] = "Show all";
 	};
 	let acts: [6]action = [action::GRAPH_REFRESH, action::GRAPH_RELAYOUT, action::GRAPH_FIT, action::GRAPH_FOCUS, action::GRAPH_OPEN, action::GRAPH_EDIT];
 	let shown: [6]bool = [true...];
 	let need = 0.0f32;
 	for (let i = 0z; i < 6; i += 1) {
-		if (i >= 3 && !gv.has_sel && !(i == 3 && gv.focused)) {
+		if (i >= 3 && !gv.has_sel && !(i == 3 && gv.g.focused)) {
 			shown[i] = false;
 			continue;
 		};
@@ -1468,6 +1460,35 @@ fn draw_overlay(a: *app, full: *canvas, th: *theme::theme) void = {
 		x -= 6.0f32 * s;
 	};
 
+	// Second row: filters and display options (the state is in the label).
+	let y2 = y + bh + 8.0f32 * s;
+	let x2 = gv.ax + 12.0f32 * s;
+	let l2: [6]str = [
+		if (gv.g.hide_tests) "Tests: hidden" else "Tests: shown",
+		if (gv.g.kinds == 1) "Show: functions" else if (gv.g.kinds == 2) "Show: types" else "Show: all",
+		if (gv.color_file) "Color: file" else "Color: kind",
+		if (gv.g.by_folders) "Layout: folders" else "Layout: links",
+		"",
+		"",
+	];
+	let a2: [6]action = [action::GRAPH_TESTS, action::GRAPH_KINDS, action::GRAPH_COLOR, action::GRAPH_LAYOUT, action::GRAPH_DEPTH, action::GRAPH_DIR];
+	let depth_txt = fmt::asprintf("Depth: {}", gv.g.depth)!;
+	defer free(depth_txt);
+	let n2 = 4z;
+	if (gv.g.focused) {
+		l2[4] = depth_txt;
+		l2[5] = if (gv.g.dir == 1) "Links: uses" else if (gv.g.dir == 2) "Links: used by" else "Links: both";
+		n2 = 6;
+	};
+	for (let i = 0z; i < n2; i += 1) {
+		const w = text_w(u, full, l2[i]) + 28.0f32 * s;
+		if (x2 + w > gv.ax + gv.aw - 12.0f32 * s) {
+			break;
+		};
+		text_button(u, full, th, l2[i], a2[i], x2, y2, w, bh, 1.0f32);
+		x2 += w + 6.0f32 * s;
+	};
+
 	if (len(gv.g.nodes) == 0) {
 		const msg = "No functions or types found in this project";
 		const w = text_w(u, full, msg);
@@ -1475,7 +1496,7 @@ fn draw_overlay(a: *app, full: *canvas, th: *theme::theme) void = {
 	};
 	// Hint, bottom center.
 	if (!gv.editing) {
-		const hint = "drag: pan / move   wheel: zoom   double-click: edit   Space: focus   Ctrl+Enter: open in tab   Esc: back";
+		const hint = "drag: pan / move   wheel: zoom   double-click: edit   Space: neighbourhood   T tests  K kinds  C color  L layout   Esc: back";
 		const w = text_w(u, full, hint);
 		if (w < gv.aw - 40.0f32 * s) {
 			draw_text(u, full, hint, gv.ax + (gv.aw - w) / 2.0f32, gv.ay + gv.ah - bh, mix(th.fg, th.bg, 0.55f32), 0.9f32);
@@ -1487,22 +1508,25 @@ fn draw_overlay(a: *app, full: *canvas, th: *theme::theme) void = {
 fn graph_frame(a: *app, full: *canvas, lay: layout, th: *theme::theme, now_ns: u64, idle_ms: u64, dt: f32) pace = {
 	const gv = &a.gv;
 	const ren = full.ren;
+	const t0 = sdl_get_ticks_ns();
 	gv.ax = lay.x;
 	gv.ay = lay.y;
 	gv.aw = lay.w;
 	gv.ah = lay.h;
 	gv.scale = a.scale;
+	gv.g.aspect = 1.7f32 * lay.w / lay.h;
 	const u = &a.u;
+	const created0 = gv.created;
 
-	// Simulation and camera.
+	// Simulation of the frames (cheap: only files move, cards keep their place) and camera.
 	update_edit_size(a, dt);
 	let moving = false;
 	if (graph::moving(&gv.g)) {
-		graph::step(&gv.g, if (len(gv.g.nodes) > 250) 1z else 2z);
+		graph::step(&gv.g, 2);
 		moving = true;
-		if (gv.autofit && !gv.editing) {
-			fit_camera(gv);
-		};
+	};
+	if (gv.autofit && !gv.editing) {
+		fit_camera(gv);
 	};
 	if (gv.drag == drag_kind::NONE || gv.drag == drag_kind::TEXT) {
 		const pz = gv.zoom;
@@ -1515,15 +1539,54 @@ fn graph_frame(a: *app, full: *canvas, lay: layout, th: *theme::theme, now_ns: u
 			moving = true;
 		};
 	};
+	const z = gv.zoom;
+
+	compute_frames(gv);
+
+	// Cards on the screen (everything else is skipped from here on).
+	delete(gv.vis[..]);
+	for (let i = 0z; i < len(gv.g.nodes); i += 1) {
+		const n = &gv.g.nodes[i];
+		if (n.hidden) {
+			continue;
+		};
+		const x = to_sx(gv, n.x - n.w / 2.0f32);
+		const y = to_sy(gv, n.y - n.h / 2.0f32);
+		if (x > gv.ax + gv.aw || y > gv.ay + gv.ah || x + n.w * z < gv.ax || y + n.h * z < gv.ay) {
+			continue;
+		};
+		append(gv.vis, i)!;
+	};
 
 	// Hover.
 	gv.has_hover = false;
-	if (gv.drag == drag_kind::NONE && !ui_modal(u) && in_area(gv, u.mx, u.my) && hit_at(u, u.mx, u.my) is void) {
+	if (gv.drag == drag_kind::NONE && !ui_modal(u) && in_area(gv, u.mx, u.my) && z >= CARD_ZOOM) {
 		match (card_at(gv, u.mx, u.my)) {
 		case let i: size =>
 			gv.has_hover = true;
 			gv.hover = i;
 		case void => void;
+		};
+	};
+	const has_hot = gv.has_sel || gv.has_hover;
+	const hot = if (gv.has_sel) gv.sel else gv.hover;
+
+	// Neighbours of the focused card (one pass over the links).
+	if (len(gv.near) != len(gv.g.nodes)) {
+		free(gv.near);
+		gv.near = alloc([false...], len(gv.g.nodes))!;
+	};
+	for (let i = 0z; i < len(gv.near); i += 1) {
+		gv.near[i] = false;
+	};
+	if (has_hot) {
+		gv.near[hot] = true;
+		for (let e = 0z; e < len(gv.g.edges); e += 1) {
+			if (gv.g.edges[e].from == hot) {
+				gv.near[gv.g.edges[e].to] = true;
+			} else if (gv.g.edges[e].to == hot) {
+				gv.near[gv.g.edges[e].from] = true;
+			};
 		};
 	};
 
@@ -1532,11 +1595,9 @@ fn graph_frame(a: *app, full: *canvas, lay: layout, th: *theme::theme, now_ns: u
 
 	// Dotted grid.
 	const step_w = 64.0f32 * gv.scale;
-	let gs = step_w * gv.zoom;
-	let mult = 1.0f32;
+	let gs = step_w * z;
 	for (gs < 22.0f32) {
 		gs *= 2.0f32;
-		mult *= 2.0f32;
 	};
 	const dot = 1.6f32 * gv.scale;
 	const gx0 = to_sx(gv, 0.0f32);
@@ -1551,7 +1612,26 @@ fn graph_frame(a: *app, full: *canvas, lay: layout, th: *theme::theme, now_ns: u
 		sx += gs;
 	};
 
-	draw_edges(gv, th, ren, gv.scale);
+	draw_group_boxes(a, full, th);
+	draw_frame_boxes(a, full, th);
+
+	// Links: every card link when few cards are on screen, otherwise arrows between files
+	// plus the links of the focused card.
+	const detail = (len(gv.vis) <= DETAIL_CARDS && z >= CARD_ZOOM) || gv.g.focused;
+	// The file whose links matter: the one of the focused card, or a selected frame.
+	let hot_file = 0z;
+	let has_hot_file = false;
+	if (has_hot) {
+		hot_file = gv.g.nodes[hot].file;
+		has_hot_file = true;
+	} else if (gv.has_fsel) {
+		hot_file = gv.fsel;
+		has_hot_file = true;
+	};
+	if (!detail) {
+		draw_file_edges(gv, th, ren, has_hot_file, hot_file);
+	};
+	draw_card_edges(gv, th, ren, detail, has_hot, hot);
 
 	// Cards: the dimmed ones first, the focused ones on top.
 	const focus_has = gv.has_sel || gv.has_hover;
