@@ -1634,20 +1634,17 @@ fn graph_frame(a: *app, full: *canvas, lay: layout, th: *theme::theme, now_ns: u
 	draw_card_edges(gv, th, ren, detail, has_hot, hot);
 
 	// Cards: the dimmed ones first, the focused ones on top.
-	const focus_has = gv.has_sel || gv.has_hover;
-	const focus = if (gv.has_sel) gv.sel else gv.hover;
-	for (let i = 0z; i < len(gv.g.nodes); i += 1) {
-		if (gv.has_sel && gv.sel == i) {
-			continue;
+	if (z >= CARD_ZOOM) {
+		for (let k = 0z; k < len(gv.vis); k += 1) {
+			const i = gv.vis[k];
+			if ((gv.has_sel && gv.sel == i) || (gv.editing && gv.edit_node == i)) {
+				continue;
+			};
+			draw_card(a, full, th, i, has_hot && !gv.near[i]);
 		};
-		if (gv.editing && gv.edit_node == i) {
-			continue;
+		if (gv.has_sel && !gv.g.nodes[gv.sel].hidden && !(gv.editing && gv.edit_node == gv.sel)) {
+			draw_card(a, full, th, gv.sel, false);
 		};
-		const dim = focus_has && !connected(gv, focus, i);
-		draw_card(a, full, th, i, dim);
-	};
-	if (gv.has_sel && !(gv.editing && gv.edit_node == gv.sel)) {
-		draw_card(a, full, th, gv.sel, false);
 	};
 	let ed_pace = pace { animating = false, wake_ms = 1000 };
 	if (gv.editing) {
@@ -1668,15 +1665,27 @@ fn graph_frame(a: *app, full: *canvas, lay: layout, th: *theme::theme, now_ns: u
 			sdl_set_render_clip_rect(ren, &clip);
 		};
 	};
+	draw_frame_labels(a, full, th);
+	draw_group_labels(a, full, th);
 	sdl_set_render_clip_rect(ren, null);
 
 	draw_overlay(a, full, th);
+
+	if (gv.perf) {
+		gv.perf_ns += sdl_get_ticks_ns() - t0;
+		gv.perf_n += 1;
+		if (gv.perf_n >= 30) {
+			fmt::errorfln("graph: {:.2} ms/frame, zoom {:.2}, cards on screen {}, detail {}, new rows {}",
+				(gv.perf_ns: f64) / 30.0f64 / 1.0e6f64, z, len(gv.vis), detail, gv.created - created0)!;
+			gv.perf_n = 0;
+			gv.perf_ns = 0;
+		};
+	};
 	return pace {
 		animating = moving || ed_pace.animating || gv.ex > 0.0f32 && gv.ex < 0.995f32 && gv.editing,
 		wake_ms = ed_pace.wake_ms,
 	};
 };
-
 
 fn plain_lang() *const syntax::lang = syntax::detect("a.txt");
 
@@ -1844,6 +1853,20 @@ fn graph_toggle(a: *app) void = {
 	};
 };
 
+// After the set of shown cards changed: drop a selection that is gone and show everything.
+fn after_view_change(gv: *gview) void = {
+	if (gv.has_sel && gv.g.nodes[gv.sel].hidden) {
+		gv.has_sel = false;
+	};
+	if (gv.has_fsel && !gv.frames[gv.fsel].shown) {
+		gv.has_fsel = false;
+	};
+	gv.has_hover = false;
+	gv.autofit = true;
+	compute_frames(gv);
+	fit_camera(gv);
+};
+
 fn graph_action(a: *app, act: action) void = {
 	const gv = &a.gv;
 	switch (act) {
@@ -1860,21 +1883,42 @@ fn graph_action(a: *app, act: action) void = {
 			gv.g.nodes[i].placed = false;
 		};
 		graph::place_new(&gv.g);
-		graph::reheat(&gv.g);
-		fit_camera(gv);
+		graph::refresh(&gv.g);
+		after_view_change(gv);
 	case action::GRAPH_REFRESH =>
 		graph_build(a);
 	case action::GRAPH_FOCUS =>
 		edit_close(a, true);
-		if (gv.focused) {
-			graph::show_all(&gv.g);
-			gv.focused = false;
+		if (gv.g.focused) {
+			graph::clear_focus(&gv.g);
 		} else if (gv.has_sel) {
-			graph::focus(&gv.g, gv.sel);
-			gv.focused = true;
+			graph::set_focus(&gv.g, gv.sel, gv.g.depth, gv.g.dir);
 		};
-		gv.autofit = true;
-		fit_camera(gv);
+		after_view_change(gv);
+	case action::GRAPH_DEPTH =>
+		edit_close(a, true);
+		gv.g.depth = gv.g.depth % 3 + 1;
+		graph::refresh(&gv.g);
+		after_view_change(gv);
+	case action::GRAPH_DIR =>
+		edit_close(a, true);
+		gv.g.dir = (gv.g.dir + 1) % 3;
+		graph::refresh(&gv.g);
+		after_view_change(gv);
+	case action::GRAPH_TESTS =>
+		edit_close(a, true);
+		graph::set_filters(&gv.g, !gv.g.hide_tests, gv.g.kinds);
+		after_view_change(gv);
+	case action::GRAPH_KINDS =>
+		edit_close(a, true);
+		graph::set_filters(&gv.g, gv.g.hide_tests, (gv.g.kinds + 1) % 3);
+		after_view_change(gv);
+	case action::GRAPH_COLOR =>
+		gv.color_file = !gv.color_file;
+	case action::GRAPH_LAYOUT =>
+		edit_close(a, true);
+		graph::set_by_folders(&gv.g, !gv.g.by_folders);
+		after_view_change(gv);
 	case action::GRAPH_OPEN =>
 		if (gv.has_sel) {
 			open_in_tab(a, gv.sel);
@@ -1922,6 +1966,32 @@ fn graph_key(a: *app, k: key_event) bool = {
 	};
 	if (!ctrl && k.key == SDLK_RETURN && gv.has_sel) {
 		edit_open(a, gv.sel);
+		return true;
+	};
+	if (!ctrl && is_letter(k.key, SDLK_T)) {
+		graph_action(a, action::GRAPH_TESTS);
+		return true;
+	};
+	if (!ctrl && is_letter(k.key, SDLK_K)) {
+		graph_action(a, action::GRAPH_KINDS);
+		return true;
+	};
+	if (!ctrl && is_letter(k.key, SDLK_C)) {
+		graph_action(a, action::GRAPH_COLOR);
+		return true;
+	};
+	if (!ctrl && is_letter(k.key, SDLK_L)) {
+		graph_action(a, action::GRAPH_LAYOUT);
+		return true;
+	};
+	if (!ctrl && gv.g.focused && is_letter(k.key, SDLK_D)) {
+		graph_action(a, action::GRAPH_DIR);
+		return true;
+	};
+	if (!ctrl && gv.g.focused && (k.key == SDLK_1 || k.key == SDLK_2 || k.key == SDLK_3)) {
+		gv.g.depth = (k.key - SDLK_1): size + 1;
+		graph::refresh(&gv.g);
+		after_view_change(gv);
 		return true;
 	};
 	if (!ctrl && k.key == SDLK_SPACE) {
@@ -2032,16 +2102,34 @@ fn graph_down(a: *app, x: f32, y: f32, clicks: u8, button: u8) void = {
 		};
 		gv.has_sel = true;
 		gv.sel = i;
+		gv.has_fsel = false;
 		gv.drag = drag_kind::NODE;
 		gv.drag_node = i;
 		gv.grab_x = to_wx(gv, x) - gv.g.nodes[i].x;
 		gv.grab_y = to_wy(gv, y) - gv.g.nodes[i].y;
 		gv.moved = false;
+		gv.dragged = false;
 	case void =>
 		if (gv.editing) {
 			edit_close(a, true);
 		};
 		gv.has_sel = false;
+		gv.has_fsel = false;
+		// The title strip of a file frame drags the whole file.
+		for (let i = len(gv.frames); i > 0; i -= 1) {
+			const f = &gv.frames[i - 1];
+			if (f.shown && x >= f.hx0 && x < f.hx1 && y >= f.hy0 && y < f.hy1) {
+				gv.drag = drag_kind::FILE;
+				gv.drag_file = i - 1;
+				gv.has_fsel = true;
+				gv.fsel = i - 1;
+				gv.last_x = x;
+				gv.last_y = y;
+				gv.dragged = false;
+				graph::hold(&gv.g, i - 1);
+				return;
+			};
+		};
 		gv.drag = drag_kind::PAN;
 		gv.last_x = x;
 		gv.last_y = y;
@@ -2069,7 +2157,14 @@ fn graph_move(a: *app, x: f32, y: f32) void = {
 		n.vy = 0.0f32;
 		n.pinned = true;
 		gv.moved = true;
-		graph::reheat(&gv.g);
+		gv.dragged = true;
+	case drag_kind::FILE =>
+		const dx = (x - gv.last_x) / gv.zoom;
+		const dy = (y - gv.last_y) / gv.zoom;
+		graph::move_file(&gv.g, gv.drag_file, dx, dy);
+		gv.last_x = x;
+		gv.last_y = y;
+		gv.dragged = true;
 	case drag_kind::TEXT =>
 		if (gv.editing) {
 			const pos = view_hit(&gv.edv, &gv.edcv, &gv.ed, x, y);
@@ -2081,7 +2176,14 @@ fn graph_move(a: *app, x: f32, y: f32) void = {
 };
 
 fn graph_up(a: *app) void = {
-	a.gv.drag = drag_kind::NONE;
+	const gv = &a.gv;
+	if ((gv.drag == drag_kind::FILE || gv.drag == drag_kind::NODE) && gv.dragged) {
+		// Let the other frames make room, gently.
+		graph::settle(&gv.g);
+	};
+	graph::release(&gv.g);
+	gv.dragged = false;
+	gv.drag = drag_kind::NONE;
 };
 
 // Mouse cursor shape for the graph, given what the interface would use.
@@ -2090,7 +2192,7 @@ fn graph_cursor(a: *app, base: u32) u32 = {
 	if (base != CURSOR_TEXT) {
 		return base;
 	};
-	if (gv.drag == drag_kind::PAN || gv.drag == drag_kind::NODE) {
+	if (gv.drag == drag_kind::PAN || gv.drag == drag_kind::NODE || gv.drag == drag_kind::FILE) {
 		return 9;
 	};
 	if (in_editor_card(gv, a.u.mx, a.u.my)) {
