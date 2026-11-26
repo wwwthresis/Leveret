@@ -9,7 +9,7 @@ use theme;
 use tree;
 use types::c;
 
-def VERSION: str = "1.1";
+def VERSION: str = "1.2";
 
 def TOOLBAR_H: f32 = 46.0;
 def STATUS_H: f32 = 26.0;
@@ -62,6 +62,12 @@ type action = enum u8 {
 	GRAPH_OPEN,
 	GRAPH_EDIT,
 	GRAPH_FOCUS,
+	GRAPH_TESTS,
+	GRAPH_KINDS,
+	GRAPH_COLOR,
+	GRAPH_DEPTH,
+	GRAPH_DIR,
+	GRAPH_LAYOUT,
 };
 
 type hit = struct {
@@ -112,7 +118,7 @@ type ui = struct {
 	cache: []tentry,
 	hits: []hit,
 	verts: []vertex,
-	hover: [96]f32,
+	hover: [128]f32,
 	dt: f32,
 	busy: bool,
 

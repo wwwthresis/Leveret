@@ -26,16 +26,21 @@ to pick your own: `LEVERET_FONT=/path/to/font.ttf`.
 
 ## Code graph (live map)
 Toolbar button **Graph** or Ctrl+Shift+G switches the editor area to an infinite canvas with the project drawn as a graph.
-- Every function and type (Hare, Rust, Go, Python, JavaScript/TypeScript, C/C++, Java, Lua, Shell) is a card with its first lines of code, file and line.
-  Arrows point from the code that uses a symbol to the symbol it uses. Unsaved edits in open tabs are included.
-- The layout is a live force simulation: cards avoid each other, files form clusters, busy nodes pull less. Drag a card to pin it where you want it.
-- Navigation: drag empty space (or the middle/right button) to pan, wheel to zoom, F fit, R re-layout, Refresh rescans the folder.
-- Select a card to light up its links, press **Space** (Focus) to show only it and its neighbours, Space again shows everything.
-- **Edit inside the graph**: double click a card (or select it and press Enter) - it grows into a real editor with highlighting and all editing commands.
+- **Structure first.** Files are frames, frames are grouped in a container per folder (named above it), cards (functions and types) sit inside
+  their file's frame. Cards never move on their own, so dragging and zooming are smooth even for hundreds of symbols.
+- **Levels of detail.** Zoomed out you see folders, file frames and arrows between files (the strongest ones; click a file title or a card to see all
+  links of that file). Zoom in and cards get names, then code previews and links between cards. Only what is on the screen is drawn.
+- **Neighbourhood** (Space): shows only the selected symbol and what is connected to it. 1/2/3 sets how many links away, D cycles the direction
+  (both / what it uses / what uses it). Space again shows everything.
+- **Filters:** T hides tests (Hare `@test`, Rust `#[test]`, `test_*`, Go `Test*`, `*_test.*`, `*.spec.*`, tests folders), K shows all / only functions / only types,
+  C colors by kind or by file, L switches the layout between folders and links (files pulled together by the links between them).
+- Drag a card to move it, drag a file title to move the whole file, drag empty space (or middle/right button) to pan, wheel to zoom, F fit, R re-layout, Refresh rescans.
+- **Edit inside the graph:** double click a card (or Enter on the selected one) - it grows into a real editor with highlighting and all editing commands.
   Esc or a click outside writes the change into the file's tab (one undo step there, the tab is marked modified); Ctrl+S saves the file.
   Ctrl+Enter or "Open in tab" jumps to the symbol in a normal tab. Esc leaves the graph.
 - Limits: 300 files, 700 symbols, files up to 400 KB. Links are found by name (a symbol mentioned in code, not in comments or strings), so
   same-named symbols in different files are linked too. Web endpoints/routes are not detected yet.
+- `LEVERET_PERF=1` prints frame times of the graph to the terminal.
 
 ## Syntax highlighting
 Table-driven lexer (module `syntax`), picked by file extension: Hare, Rust, C, C++, Go, Python,

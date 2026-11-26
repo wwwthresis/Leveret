@@ -715,7 +715,9 @@ fn run_action(a: *app, act: action) void = {
 	case action::FIND_CLOSE =>
 		ui_close_find(&a.u);
 	case action::GRAPH, action::GRAPH_FIT, action::GRAPH_RELAYOUT, action::GRAPH_REFRESH,
-		action::GRAPH_OPEN, action::GRAPH_EDIT, action::GRAPH_FOCUS =>
+		action::GRAPH_OPEN, action::GRAPH_EDIT, action::GRAPH_FOCUS,
+		action::GRAPH_TESTS, action::GRAPH_KINDS, action::GRAPH_COLOR, action::GRAPH_DEPTH,
+		action::GRAPH_DIR, action::GRAPH_LAYOUT =>
 		graph_action(a, act);
 	case => void;
 	};
@@ -1425,7 +1427,7 @@ export fn main() void = {
 						view_invalidate(&a.gv.pv);
 						view_invalidate(&a.gv.edv);
 						if (a.gv.built) {
-							build_cards(&a.gv);
+							gview_resize(&a.gv);
 						};
 					case null => void;
 					};
