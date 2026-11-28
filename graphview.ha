@@ -1065,6 +1065,9 @@ fn compute_frames(gv: *gview) void = {
 	const nf = len(gv.g.files);
 	if (len(gv.frames) != nf) {
 		free(gv.frames);
+		gv.frames = [];
+	};
+	if (len(gv.frames) != nf) {
 		gv.frames = alloc([frame {
 			shown = false, x0 = 0.0f32, y0 = 0.0f32, x1 = 0.0f32, y1 = 0.0f32,
 			hx0 = 0.0f32, hy0 = 0.0f32, hx1 = 0.0f32, hy1 = 0.0f32, count = 0,
@@ -1101,6 +1104,9 @@ fn compute_frames(gv: *gview) void = {
 	const ng = len(gv.g.group_names);
 	if (len(gv.groups) != ng) {
 		free(gv.groups);
+		gv.groups = [];
+	};
+	if (len(gv.groups) != ng) {
 		gv.groups = alloc([gbox { shown = false, x0 = 0.0f32, y0 = 0.0f32, x1 = 0.0f32, y1 = 0.0f32 }...], ng)!;
 	};
 	for (let k = 0z; k < ng; k += 1) {
@@ -1585,6 +1591,9 @@ fn graph_frame(a: *app, full: *canvas, lay: layout, th: *theme::theme, now_ns: u
 	// Neighbours of the focused card (one pass over the links).
 	if (len(gv.near) != len(gv.g.nodes)) {
 		free(gv.near);
+		gv.near = [];
+	};
+	if (len(gv.near) != len(gv.g.nodes)) {
 		gv.near = alloc([false...], len(gv.g.nodes))!;
 	};
 	for (let i = 0z; i < len(gv.near); i += 1) {

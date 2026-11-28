@@ -164,6 +164,9 @@ fn is_code(mask: []u8, i: size) bool = {
 // ---- per-file preparation ----
 
 fn build_mask(l: *const syntax::lang, src: []u8, starts: []size) []u8 = {
+	if (len(src) == 0) {
+		return [];
+	};
 	let mask: []u8 = alloc([0u8...], len(src))!;
 	let spans: []syntax::span = [];
 	defer free(spans);
@@ -1388,6 +1391,12 @@ fn relayout(g: *graph) void = {
 // Recomputes which nodes are shown (focus neighbourhood and filters) and lays them out.
 fn recompute(g: *graph) void = {
 	const n = len(g.nodes);
+	if (n == 0) {
+		// alloc([x...], 0) aborts in Hare: an empty graph has nothing to compute.
+		g.focused = false;
+		relayout(g);
+		return;
+	};
 	let level: []size = alloc([0z...], n)!;
 	defer free(level);
 	const far = 1000000z;
@@ -1489,6 +1498,9 @@ fn layout_folders(g: *graph) void = {
 	assign_groups(g);
 	const nf = len(g.files);
 	const ng = len(g.group_names);
+	if (nf == 0 || ng == 0) {
+		return;
+	};
 	// Order of the groups: by folder name.
 	let order: []size = [];
 	defer free(order);
