@@ -1024,29 +1024,40 @@ fn node_color(gv: *gview, th: *theme::theme, i: size) theme::rgb = {
 	return kind_color(th, if (n.kind == graph::nkind::TYPE) (syntax::kind::TYPE: u8) else (syntax::kind::FUNCTION: u8));
 };
 
-// Name shown on a frame: the path relative to the project folder.
+fn tail_from(s: str, at: size) str = strings::fromutf8_unsafe(strings::toutf8(s)[at..]);
+
+// The path p relative to the project folder, or void when p is not inside it.
+fn relative(gv: *gview, p: str) (str | void) = {
+	if (len(gv.root) > 0 && strings::hasprefix(p, gv.root)) {
+		const rest = tail_from(p, len(gv.root));
+		if (strings::hasprefix(rest, "/")) {
+			return tail_from(rest, 1);
+		};
+	};
+	return void;
+};
+
 // Name of a folder relative to the project folder.
 fn folder_title(gv: *gview, dir: str) str = {
 	if (dir == gv.root || len(dir) == 0) {
 		return "(project root)";
 	};
-	if (len(gv.root) > 0 && strings::hasprefix(dir, gv.root)) {
-		const rest = strings::sub(dir, len(gv.root), strings::end);
-		if (strings::hasprefix(rest, "/")) {
-			return strings::sub(rest, 1, strings::end);
-		};
+	match (relative(gv, dir)) {
+	case let r: str =>
+		return r;
+	case void =>
+		return dir;
 	};
-	return dir;
 };
 
+// Name shown on a frame: the path relative to the project folder.
 fn frame_title(gv: *gview, path: str) str = {
-	if (len(gv.root) > 0 && strings::hasprefix(path, gv.root)) {
-		const rest = strings::sub(path, len(gv.root), strings::end);
-		if (strings::hasprefix(rest, "/")) {
-			return strings::sub(rest, 1, strings::end);
-		};
+	match (relative(gv, path)) {
+	case let r: str =>
+		return r;
+	case void =>
+		return base_name(path);
 	};
-	return base_name(path);
 };
 
 // World boxes of all file frames (from their shown cards), one pass over the nodes.

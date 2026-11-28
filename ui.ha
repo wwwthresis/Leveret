@@ -1081,7 +1081,7 @@ fn draw_tabs(u: *ui, cv: *canvas, th: *theme::theme) void = {
 			for (cut > 0 && (strings::toutf8(name)[cut] & 0xC0) == 0x80) {
 				cut -= 1;
 			};
-			const t = strings::dup(strings::sub(name, 0, cut))!;
+			const t = strings::dup(strings::fromutf8_unsafe(strings::toutf8(name)[..cut]))!;
 			free(name);
 			name = t;
 		};
