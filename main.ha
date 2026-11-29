@@ -64,7 +64,9 @@ fn paste(ed: *editor::editor) void = {
 		for (p[n] != 0) {
 			n += 1;
 		};
-		editor::insert_text(ed, p[0..n]);
+		const text = editor::normalize_eol(ed, p[0..n]);
+		defer free(text);
+		editor::insert_text(ed, text);
 		sdl_free(p: *opaque);
 	case null => void;
 	};
@@ -1451,6 +1453,7 @@ export fn main() void = {
 		a.u.file_path = cur(&a).path;
 		a.u.lang_name = syntax::name(a.v.lang);
 		a.u.modified = cur(&a).ed.modified;
+		a.u.crlf = cur(&a).ed.crlf;
 		delete(a.u.tab_paths[..]);
 		delete(a.u.tab_mod[..]);
 		for (let i = 0z; i < len(a.docs); i += 1) {

@@ -233,12 +233,13 @@ export fn duplicate(e: *editor) void = {
 	const ls = buffer::line_start(&e.buf, l);
 	const le = buffer::line_end(&e.buf, l);
 	const col = e.cur - ls;
+	const nl = eol(e);
 	let ins: []u8 = [];
 	defer free(ins);
-	append(ins, 10)!;
+	append(ins, nl...)!;
 	buffer::slice_into(&e.buf, ls, le, &ins);
 	replace(e, le, 0, ins);
-	set_cursor(e, le + 1 + col, false);
+	set_cursor(e, le + len(nl) + col, false);
 };
 
 // Moves the lines of the selection one line up or down (the selection moves with them).
@@ -250,6 +251,7 @@ export fn move_lines(e: *editor, up: bool) void = {
 	const be = buffer::line_end(&e.buf, ll);
 	const block = text_of(e, bs, be);
 	defer free(block);
+	const nl = eol(e);
 	let out: []u8 = [];
 	defer free(out);
 	let from = 0z;
@@ -264,12 +266,12 @@ export fn move_lines(e: *editor, up: bool) void = {
 		const prev = text_of(e, ps, buffer::line_end(&e.buf, fl - 1));
 		defer free(prev);
 		append(out, block...)!;
-		append(out, 10)!;
+		append(out, nl...)!;
 		append(out, prev...)!;
 		from = ps;
 		to = be;
-		nlo = lo - (len(prev) + 1);
-		nhi = hi - (len(prev) + 1);
+		nlo = lo - (len(prev) + len(nl));
+		nhi = hi - (len(prev) + len(nl));
 	} else {
 		if (ll + 1 >= buffer::line_count(&e.buf)) {
 			return;
@@ -278,12 +280,12 @@ export fn move_lines(e: *editor, up: bool) void = {
 		const next = text_of(e, buffer::line_start(&e.buf, ll + 1), ne);
 		defer free(next);
 		append(out, next...)!;
-		append(out, 10)!;
+		append(out, nl...)!;
 		append(out, block...)!;
 		from = bs;
 		to = ne;
-		nlo = lo + len(next) + 1;
-		nhi = hi + len(next) + 1;
+		nlo = lo + len(next) + len(nl);
+		nhi = hi + len(next) + len(nl);
 	};
 	replace(e, from, to - from, out);
 	if (forward) {
@@ -313,9 +315,10 @@ export fn newline_indent(e: *editor, unit: str, colon_opens: bool) void = {
 		last = prefix[end - 1];
 	};
 	const opens = last == 123 || last == 40 || last == 91;
+	const nl = eol(e);
 	let ins: []u8 = [];
 	defer free(ins);
-	append(ins, 10)!;
+	append(ins, nl...)!;
 	append(ins, prefix[..ws]...)!;
 	if (opens || (colon_opens && last == 58)) {
 		append(ins, strings::toutf8(unit)...)!;
@@ -324,7 +327,7 @@ export fn newline_indent(e: *editor, unit: str, colon_opens: bool) void = {
 	if (opens && hi < e.buf.length) {
 		const n = buffer::byte_at(&e.buf, hi);
 		if ((last == 123 && n == 125) || (last == 40 && n == 41) || (last == 91 && n == 93)) {
-			append(ins, 10)!;
+			append(ins, nl...)!;
 			append(ins, prefix[..ws]...)!;
 		};
 	};

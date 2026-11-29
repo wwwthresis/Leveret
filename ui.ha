@@ -186,6 +186,7 @@ type ui = struct {
 	file_path: str,
 	lang_name: str,
 	modified: bool,
+	crlf: bool,
 	line: size,
 	col: size,
 	opacity_pct: u32,
@@ -243,6 +244,7 @@ fn ui_new() ui = {
 		file_path = "",
 		lang_name = "Text",
 		modified = false,
+		crlf = false,
 		line = 1,
 		col = 1,
 		opacity_pct = 92,
@@ -837,7 +839,8 @@ fn draw_status(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	// Clicking the position opens "Go to line".
 	add_hit(u, action::GOTO_LINE, 0, x - 6.0f32 * s, y, pw + 12.0f32 * s, h);
 	x += pw + 18.0f32 * s;
-	x += draw_text(u, cv, "UTF-8", x, ty, dim, 1.0f32);
+	x += draw_text(u, cv, "UTF-8", x, ty, dim, 1.0f32) + 14.0f32 * s;
+	draw_text(u, cv, if (u.crlf) "CRLF" else "LF", x, ty, dim, 1.0f32);
 
 	let name = name_of_file(u.file_path);
 	const tag = u.lang_name;

@@ -329,9 +329,52 @@ export fn insert_text(e: *editor, text: []u8) void = {
 	replace(e, lo, hi - lo, text);
 };
 
+const LF: [1]u8 = [10];
+const CRLF: [2]u8 = [13, 10];
+
+// The line break this document uses.
+export fn eol(e: *editor) []u8 = if (e.crlf) CRLF[..] else LF[..];
+
+// True if most of the line breaks in data are \r\n.
+export fn looks_crlf(data: []u8) bool = {
+	let crlf = 0z;
+	let lf = 0z;
+	for (let i = 0z; i < len(data); i += 1) {
+		if (data[i] == 10) {
+			if (i > 0 && data[i - 1] == 13) {
+				crlf += 1;
+			} else {
+				lf += 1;
+			};
+		};
+	};
+	return crlf > lf;
+};
+
+// Copy of text with every line break (\n, \r\n or a lone \r) replaced by the document's own.
+export fn normalize_eol(e: *editor, text: []u8) []u8 = {
+	const nl = eol(e);
+	let out: []u8 = [];
+	let i = 0z;
+	for (i < len(text)) {
+		const c = text[i];
+		i += 1;
+		if (c == 13) {
+			if (i < len(text) && text[i] == 10) {
+				i += 1;
+			};
+			append(out, nl...)!;
+		} else if (c == 10) {
+			append(out, nl...)!;
+		} else {
+			append(out, c)!;
+		};
+	};
+	return out;
+};
+
 export fn insert_newline(e: *editor) void = {
-	let nl: [1]u8 = [10];
-	insert_text(e, nl[..]);
+	insert_text(e, eol(e));
 };
 
 // Deletes the selected text (if there is any).
@@ -742,4 +785,23 @@ fn content_is(e: *editor, want: str) bool = {
 	assert(e.anchor == 2 && e.cur == 6);
 	set_cursor(&e, 1, true);
 	assert(e.anchor == 2 && e.cur == 1);
+};
+
+@test fn crlf_documents_keep_their_line_breaks() void = {
+	let e = with_text("a\r\nb");
+	defer finish(&e);
+	e.crlf = looks_crlf(strings::toutf8("a\r\nb"));
+	assert(e.crlf);
+	e.cur = e.buf.length;
+	e.anchor = e.cur;
+	insert_newline(&e);
+	insert_text(&e, strings::toutf8("c"));
+	assert(content_is(&e, "a\r\nb\r\nc"));
+	// Backspace over a line break removes both bytes.
+	move_left(&e, false);
+	backspace(&e);
+	assert(content_is(&e, "a\r\nbc"));
+	const mixed = normalize_eol(&e, strings::toutf8("x\ny\r\nz"));
+	defer free(mixed);
+	assert(bytes::equal(mixed, strings::toutf8("x\r\ny\r\nz")));
 };

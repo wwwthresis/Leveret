@@ -60,7 +60,9 @@ fn open_editor(path: str) (editor::editor | void) = {
 	case void =>
 		return void;
 	};
-	return editor::new(buffer::from_bytes(data));
+	let ed = editor::new(buffer::from_bytes(data));
+	ed.crlf = editor::looks_crlf(data);
+	return ed;
 };
 
 // Saves the buffer to path.

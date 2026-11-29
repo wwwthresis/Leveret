@@ -235,9 +235,14 @@ export fn line_count(b: *buffer) size = len(b.line_starts);
 
 export fn line_start(b: *buffer, n: size) size = b.line_starts[n];
 
+// End of line n without the newline (a \r before \n is not part of the text either).
 export fn line_end(b: *buffer, n: size) size = {
 	if (n + 1 < len(b.line_starts)) {
-		return b.line_starts[n + 1] - 1;
+		const nl = b.line_starts[n + 1] - 1;
+		if (nl > b.line_starts[n] && byte_at(b, nl - 1) == 13) {
+			return nl - 1;
+		};
+		return nl;
 	};
 	return b.length;
 };
@@ -263,6 +268,10 @@ export fn prev_char(b: *buffer, off: size) size = {
 	if (off == 0) {
 		return 0;
 	};
+	// \r\n counts as one character.
+	if (off >= 2 && byte_at(b, off - 1) == NL && byte_at(b, off - 2) == 13) {
+		return off - 2;
+	};
 	let n = off - 1;
 	for (n > 0 && (byte_at(b, n) & 0xC0) == 0x80) {
 		n -= 1;
@@ -274,6 +283,9 @@ export fn prev_char(b: *buffer, off: size) size = {
 export fn next_char(b: *buffer, off: size) size = {
 	if (off >= b.length) {
 		return b.length;
+	};
+	if (byte_at(b, off) == 13 && off + 1 < b.length && byte_at(b, off + 1) == NL) {
+		return off + 2;
 	};
 	let n = off + 1;
 	for (n < b.length && (byte_at(b, n) & 0xC0) == 0x80) {
@@ -382,4 +394,21 @@ fn content_is(b: *buffer, want: str) bool = {
 	assert(prev_char(&b, 3) == 1);
 	assert(next_char(&b, 4) == 4);
 	assert(prev_char(&b, 0) == 0);
+};
+
+@test fn crlf_is_one_character() void = {
+	let b = new();
+	defer finish(&b);
+	insert_bytes(&b, 0, bytes_of("ab\r\ncd\r\n"));
+	assert(line_count(&b) == 3);
+	assert(line_end(&b, 0) == 2);
+	assert(line_start(&b, 1) == 4);
+	assert(next_char(&b, 2) == 4);
+	assert(prev_char(&b, 4) == 2);
+	// A lone \r is an ordinary character.
+	let c = new();
+	defer finish(&c);
+	insert_bytes(&c, 0, bytes_of("a\rb\n"));
+	assert(line_end(&c, 0) == 3);
+	assert(next_char(&c, 1) == 2);
 };
