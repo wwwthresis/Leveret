@@ -1,49 +1,173 @@
-# Leveret — a cozy code editor
+<div align="center">
 
-Build: `./build.sh` (needs Hare 0.26, SDL3, SDL3_ttf). Install: `./install.sh`.
-Run: `leveret`, `leveret file` or `leveret folder/`. The font is found automatically;
-to pick your own: `LEVERET_FONT=/path/to/font.ttf`.
+<img src="docs/logo.png" width="128" alt="Leveret mascot">
 
-- Background opacity: `LEVERET_OPACITY=0..100` (default 92); Hyprland does the blur.
-- Colors follow the Caelestia scheme (`~/.local/state/caelestia/scheme.json`) live.
-- Keys: Ctrl+S/A/C/X/V/Z/Y, arrows, Home/End, PgUp/PgDn, Shift extends the selection, mouse wheel scrolls.
-- Animations: smooth trailing caret with glow, typing animation, smooth scrolling with motion blur, the mascot.
+# Leveret
 
-## Interface
-- Toolbar: File and Project menus, Save, Undo/Redo, "Opacity %" (cycles 100/92/80/65/50), "About Leveret".
-- Project panel on the left (Ctrl+B): folder tree; click a folder to expand it, a file to open it; drag the edge to resize.
-- File and folder names are typed in a dialog: Ctrl+N new file, Ctrl+O open (a missing file opens empty under that name),
-  Ctrl+Shift+S save as, F2 rename, Ctrl+Shift+O open a project folder.
+**A cozy, native code editor that can show your project as a living graph.**
 
-## Mouse and search
-- Click places the caret, drag selects, double click selects a word, triple click a line, Shift+click extends.
-- Text zoom: Ctrl+= / Ctrl+- change the editor text size, Ctrl+0 resets it, Ctrl+mouse wheel also works. The tree shows folder icons and per-language file icons (real icons from Material Icon Theme, MIT, see assets/ICONS-LICENSE.txt; regenerate with tools/make_icons.py).
-- Editing: line numbers, auto-indent on Enter (one level deeper after `{`, `(`, `[`, and after `:` in Python), Tab / Shift+Tab indent and dedent a block, auto-closing brackets and quotes (typing over the closer, wrapping a selection, removing an empty pair with Backspace), highlight of the matching bracket, Ctrl+/ comment toggle (language-aware), Ctrl+D duplicate line or selection, Alt+Up / Alt+Down move lines, Ctrl+G go to line (also by clicking the position in the status bar).
-- Replace: Ctrl+H opens the find bar with a replace row; Enter in the replace field replaces one match, Ctrl+Enter or the All button replaces everything (one undo step); Tab switches between the fields.
-- Tabs: every opened file gets a tab (Ctrl+T new tab, Ctrl+W close, Ctrl+Tab / Ctrl+Shift+Tab switch, + button, × button). An unsaved tab shows a dot; closing it asks for a second request, and so does quitting with unsaved tabs.
-- Ctrl+F opens the find bar (smart case: lowercase query ignores case). Enter / Shift+Enter or F3 move between matches,
-  all matches are highlighted, Esc closes. A selected single line becomes the query.
+Written in [Hare](https://harelang.org) with SDL3. No Electron, no JVM, no web view.
 
-## Code graph (live map)
-Toolbar button **Graph** or Ctrl+Shift+G switches the editor area to an infinite canvas with the project drawn as a graph.
-- **Structure first.** Files are frames, frames are grouped in a container per folder (named above it), cards (functions and types) sit inside
-  their file's frame. Cards never move on their own, so dragging and zooming are smooth even for hundreds of symbols.
-- **Levels of detail.** Zoomed out you see folders, file frames and arrows between files (the strongest ones; click a file title or a card to see all
-  links of that file). Zoom in and cards get names, then code previews and links between cards. Only what is on the screen is drawn.
-- **Neighbourhood** (Space): shows only the selected symbol and what is connected to it. 1/2/3 sets how many links away, D cycles the direction
-  (both / what it uses / what uses it). Space again shows everything.
-- **Filters:** T hides tests (Hare `@test`, Rust `#[test]`, `test_*`, Go `Test*`, `*_test.*`, `*.spec.*`, tests folders), K shows all / only functions / only types,
-  C colors by kind or by file, L switches the layout between folders and links (files pulled together by the links between them).
-- Drag a card to move it, drag a file title to move the whole file, drag empty space (or middle/right button) to pan, wheel to zoom, F fit, R re-layout, Refresh rescans.
-- **Edit inside the graph:** double click a card (or Enter on the selected one) - it grows into a real editor with highlighting and all editing commands.
-  Esc or a click outside writes the change into the file's tab (one undo step there, the tab is marked modified); Ctrl+S saves the file.
-  Ctrl+Enter or "Open in tab" jumps to the symbol in a normal tab. Esc leaves the graph.
-- Limits: 300 files, 700 symbols, files up to 400 KB. Links are found by name (a symbol mentioned in code, not in comments or strings), so
-  same-named symbols in different files are linked too. Web endpoints/routes are not detected yet.
-- `LEVERET_PERF=1` prints frame times of the graph to the terminal.
+[![License: MIT](https://img.shields.io/badge/license-MIT-8b9bf0?style=flat-square)](LICENSE)
+[![Written in Hare](https://img.shields.io/badge/written%20in-Hare-b99cf0?style=flat-square)](https://harelang.org)
+[![SDL3](https://img.shields.io/badge/UI-SDL3-6cc4a1?style=flat-square)](https://libsdl.org)
+[![Platform: Linux](https://img.shields.io/badge/platform-Linux-e0b36a?style=flat-square)](#install)
 
-## Syntax highlighting
-Table-driven lexer (module `syntax`), picked by file extension: Hare, Rust, C, C++, Go, Python,
-JavaScript, TypeScript, Java, JSON, TOML/INI, YAML, Shell, Lua, SQL, HTML/XML, CSS, Markdown.
-Colors come from the Caelestia scheme (terminal colors term1..term15) and fall back to a built-in
-pastel palette (dark or light, chosen by the background).
+<br>
+
+<img src="docs/screenshots/editor.jpg" alt="Leveret editing a Hare file" width="900">
+
+</div>
+
+---
+
+## Why Leveret
+
+Folders and files are a poor map of how code really fits together. Leveret keeps
+everything you expect from a small, fast editor, and adds a second view where
+functions and types become cards on an infinite canvas, connected by arrows.
+You can edit code right inside those cards, and the change lands in the real file.
+
+- **Fast and light.** Native binary, software-friendly rendering, smooth at hundreds of symbols.
+- **Pretty by default.** Translucent window, animated caret, soft scrolling, colors that follow your desktop theme.
+- **Open.** Fully open source, small codebase, easy to read and hack on.
+
+## Features
+
+### Editor
+- Tabs, project tree with per-language icons, find and replace (smart case), go to line.
+- Syntax highlighting for Hare, Rust, C, C++, Go, Python, JavaScript, TypeScript, Java,
+  JSON, TOML/INI, YAML, Shell, Lua, SQL, HTML/XML, CSS and Markdown.
+- Auto-indent, auto-closing brackets and quotes, matching-bracket highlight,
+  language-aware comment toggle, duplicate line, move lines, block indent.
+- Text zoom (`Ctrl` `+` / `-` / `0` or `Ctrl` + wheel), mouse selection with double and triple click.
+- Unsaved-change protection for tabs and for quitting.
+
+### Code graph
+Press **Ctrl+Shift+G** (or the **Graph** button) to turn the project into a map.
+
+<div align="center">
+<img src="docs/screenshots/graph-overview.jpg" alt="Project overview: folders, files and arrows between them" width="820">
+</div>
+
+- **Structure first.** Folders contain files, files contain cards (functions and types). Nothing jitters while you drag or zoom.
+- **Levels of detail.** Zoomed out: folders, files and the strongest links between them. Zoom in: names, then code previews, then links between individual cards.
+- **Neighbourhood focus.** Select a symbol and press `Space` to see only what it uses and what uses it, 1 to 3 steps deep.
+
+<div align="center">
+<img src="docs/screenshots/graph-neighbourhood.jpg" alt="Neighbourhood of a selected function" width="820">
+</div>
+
+- **Filters.** Hide tests, show only functions or only types, color by kind or by file, switch between folder layout and link-based layout.
+- **Edit inside the graph.** Double-click a card and it grows into a real editor with highlighting. `Esc` writes the change back to the file's tab as one undo step.
+
+<div align="center">
+<img src="docs/screenshots/graph-edit.jpg" alt="Editing a function inside a graph node" width="820">
+</div>
+
+### Desktop integration
+- Colors follow the [Caelestia](https://github.com/caelestia-dots) scheme live, with built-in dark and light fallbacks.
+- Adjustable window opacity, made for compositors with blur such as Hyprland.
+- Ships a `.desktop` entry and a Hyprland window-rule example in [`packaging/`](packaging).
+
+## Install
+
+Requirements: [Hare](https://harelang.org/installation/) 0.26, SDL3 and SDL3_ttf.
+
+```sh
+git clone https://github.com/wwwthresis/Leveret
+cd leveret
+./build.sh          # builds ./leveret
+./install.sh        # optional: installs to ~/.local (no root needed)
+```
+
+Run it:
+
+```sh
+leveret                 # empty window
+leveret file.ha         # open a file
+leveret path/to/project # open a folder as a project
+```
+
+## Configuration
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `LEVERET_FONT` | Path to a `.ttf` font | auto-detected |
+| `LEVERET_OPACITY` | Background opacity, `0` to `100` | `92` |
+| `LEVERET_PERF` | Print graph frame times to the terminal | off |
+
+A real config file is planned, see the [roadmap](#roadmap).
+
+## Keyboard shortcuts
+
+| Action | Keys |
+| --- | --- |
+| New file / open / save / save as | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` |
+| Open project folder | `Ctrl+Shift+O` |
+| Toggle project panel | `Ctrl+B` |
+| New / close / switch tab | `Ctrl+T` / `Ctrl+W` / `Ctrl+Tab` |
+| Find / replace | `Ctrl+F` / `Ctrl+H` |
+| Go to line | `Ctrl+G` |
+| Comment line or selection | `Ctrl+/` |
+| Duplicate line | `Ctrl+D` |
+| Move lines | `Alt+Up` / `Alt+Down` |
+| Indent / dedent | `Tab` / `Shift+Tab` |
+| Text zoom | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+| Rename file | `F2` |
+| **Code graph** | `Ctrl+Shift+G` |
+
+Inside the graph: `Space` focus, `1` `2` `3` depth, `D` direction, `T` tests, `K` kinds,
+`C` color, `L` layout, `F` fit, `R` re-layout, `Enter` edit, `Ctrl+Enter` open in tab, `Esc` back.
+
+## Limits of the graph
+
+Up to 300 files, 700 symbols, files up to 400 KB. Links are found by name (a symbol mentioned in code,
+not in comments or strings), so same-named symbols in different files may be linked together.
+Web endpoints and routes are not detected yet.
+
+## Project layout
+
+```
+main.ha, ui.ha, view.ha   window, input, rendering of the editor
+graphview.ha              the graph canvas (GUI)
+graph/                    graph model, layout, focus and filters (no GUI)
+editor/, buffer/          text editing core
+syntax/                   table-driven lexer
+search/, paths/, tree/    find, path helpers, project tree
+theme/, anim/             colors and animation
+packaging/, tools/        desktop files, icon generator
+```
+
+The editing core and the graph model do not depend on SDL, so they can be tested on their own:
+
+```sh
+hare test ./buffer ./editor ./graph ./syntax ./search
+```
+
+## Roadmap
+
+- [ ] Fuzzy file open (`Ctrl+P`) and a command palette
+- [ ] Project-wide search and replace
+- [ ] Build and run panel with clickable errors
+- [ ] Config file
+- [ ] Language server support
+- [ ] Git status and an integrated terminal
+
+Ideas and pull requests are welcome.
+
+## Contributing
+
+Leveret is fully open source. Issues and pull requests are welcome.
+Keep the core free of GUI code, keep commits small, and run the tests before sending a change.
+
+## License
+
+Leveret's source code is released under the [MIT License](LICENSE).
+
+## Credits
+
+- **Mascot.** The rabbit is Harriet, the mascot of the [Hare](https://harelang.org) language. It is artwork of the Hare project
+  and is *not* covered by Leveret's license; follow the Hare project's terms if you reuse it.
+- **File icons.** [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme), MIT, see [`assets/ICONS-LICENSE.txt`](assets/ICONS-LICENSE.txt).
+- Built with [Hare](https://harelang.org) and [SDL3](https://libsdl.org). Inspired by Zed, Helix and Lapce.
