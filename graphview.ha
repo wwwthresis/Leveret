@@ -1733,7 +1733,7 @@ fn doc_for(a: *app, path: str) (size | void) = {
 	};
 	match (open_editor(path)) {
 	case let e: editor::editor =>
-		append(a.docs, doc { ed = e, path = strings::dup(path)! })!;
+		append(a.docs, new_doc(e, path))!;
 		return len(a.docs) - 1;
 	case void =>
 		return;

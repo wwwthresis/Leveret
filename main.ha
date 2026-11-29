@@ -122,6 +122,20 @@ def ZOOM_MAX: f32 = 64.0;
 type doc = struct {
 	ed: editor::editor,
 	path: str,
+	// The file as we last saw it on disk.
+	disk: stamp,
+	// The file changed on disk while we had unsaved edits.
+	stale: bool,
+	// Saving over a changed file was already refused once.
+	overwrite_armed: bool,
+};
+
+fn new_doc(e: editor::editor, path: str) doc = doc {
+	ed = e,
+	path = if (len(path) == 0) "" else strings::dup(path)!,
+	disk = stamp_of(path),
+	stale = false,
+	overwrite_armed = false,
 };
 
 // Hare has no closures, so action handlers receive *app.
@@ -170,6 +184,7 @@ fn set_str(dst: *str, value: str) void = {
 
 fn set_path(a: *app, p: str) void = {
 	set_str(&cur(a).path, p);
+	cur(a).disk = stamp_of(p);
 	a.u.file_path = cur(a).path;
 	view_set_lang(&a.v, cur(a).path);
 };
@@ -267,12 +282,12 @@ fn open_doc(a: *app, e: editor::editor, path: str) void = {
 		a.quit_armed = false;
 		return;
 	};
-	append(a.docs, doc { ed = e, path = strings::dup(path)! })!;
+	append(a.docs, new_doc(e, path))!;
 	switch_tab(a, len(a.docs) - 1);
 };
 
 fn new_tab(a: *app) void = {
-	append(a.docs, doc { ed = editor::new(buffer::new()), path = "" })!;
+	append(a.docs, new_doc(editor::new(buffer::new()), ""))!;
 	switch_tab(a, len(a.docs) - 1);
 };
 
@@ -292,7 +307,7 @@ fn close_tab(a: *app, i: size) void = {
 	};
 	delete(a.docs[i]);
 	if (len(a.docs) == 0) {
-		append(a.docs, doc { ed = editor::new(buffer::new()), path = "" })!;
+		append(a.docs, new_doc(editor::new(buffer::new()), ""))!;
 	};
 	if (a.active > i || a.active >= len(a.docs)) {
 		a.active -= 1;
@@ -458,15 +473,80 @@ fn prompt_save_as(a: *app) void = {
 };
 
 fn do_save(a: *app) void = {
-	if (len(cur(a).path) == 0) {
+	const d = cur(a);
+	if (len(d.path) == 0) {
 		prompt_save_as(a);
 		return;
 	};
-	if (save(&cur(a).ed, cur(a).path)) {
+	const now = stamp_of(d.path);
+	if (d.disk.known && now.known && !same_stamp(now, d.disk) && !d.overwrite_armed) {
+		d.overwrite_armed = true;
+		say(a, "The file changed on disk: save again to overwrite it");
+		return;
+	};
+	if (save(&d.ed, d.path)) {
+		d.disk = stamp_of(d.path);
+		d.stale = false;
+		d.overwrite_armed = false;
 		ui_refresh(&a.u);
 		say(a, "Saved");
 	} else {
 		say(a, "Could not save the file");
+	};
+};
+
+// Re-reads document i from disk. The old text stays one undo away.
+fn reload_doc(a: *app, i: size) void = {
+	const d = &a.docs[i];
+	if (len(d.path) == 0) {
+		return;
+	};
+	const data = match (read_file(d.path)) {
+	case let b: []u8 =>
+		yield b;
+	case void =>
+		say(a, "Could not read the file");
+		return;
+	};
+	defer free(data);
+	const old = d.ed.cur;
+	d.ed.crlf = editor::looks_crlf(data);
+	editor::replace_text(&d.ed, 0, d.ed.buf.length, data);
+	editor::set_cursor(&d.ed, old, false);
+	editor::mark_saved(&d.ed);
+	d.disk = stamp_of(d.path);
+	d.stale = false;
+	d.overwrite_armed = false;
+	const m = fmt::asprintf("Reloaded {}", paths::basename(d.path))!;
+	defer free(m);
+	say(a, m);
+};
+
+// Notices when the open file was changed or deleted by another program.
+fn check_disk(a: *app) void = {
+	const d = cur(a);
+	if (len(d.path) == 0 || !d.disk.known) {
+		return;
+	};
+	const now = stamp_of(d.path);
+	if (same_stamp(now, d.disk)) {
+		return;
+	};
+	const name = paths::basename(d.path);
+	if (!now.known) {
+		const m = fmt::asprintf("{} was deleted on disk", name)!;
+		defer free(m);
+		say(a, m);
+		d.disk.known = false;
+		return;
+	};
+	if (!d.ed.modified) {
+		reload_doc(a, a.active);
+	} else if (!d.stale) {
+		d.stale = true;
+		const m = fmt::asprintf("{} changed on disk: Ctrl+Shift+R reloads it", name)!;
+		defer free(m);
+		say(a, m);
 	};
 };
 
@@ -654,6 +734,8 @@ fn run_action(a: *app, act: action) void = {
 			"Name or path; a missing file opens empty", "");
 	case action::SAVE =>
 		do_save(a);
+	case action::RELOAD =>
+		reload_doc(a, a.active);
 	case action::SAVE_AS =>
 		prompt_save_as(a);
 	case action::RENAME =>
@@ -1040,6 +1122,8 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 		a.u.about = true;
 	} else if (k.key == SDLK_F2) {
 		prompt_rename(a);
+	} else if (ctrl && shift && is_letter(k.key, SDLK_R)) {
+		reload_doc(a, a.active);
 	} else if (ctrl && is_letter(k.key, SDLK_S)) {
 		if (shift) {
 			prompt_save_as(a);
@@ -1265,7 +1349,7 @@ export fn main() void = {
 		fs_sig = 0,
 		gv = gview_new(gfont, scale),
 	};
-	append(a.docs, doc { ed = ed, path = "" })!;
+	append(a.docs, new_doc(ed, ""))!;
 	a.close_armed = len(a.docs);
 	view_set_mascot(&a.v, load_mascot(ren));
 	a.u.icons = load_icons(ren);
@@ -1405,6 +1489,9 @@ export fn main() void = {
 		const now = sdl_get_ticks();
 		if (now - last_theme >= 1000) {
 			last_theme = now;
+			if (!a.gv.active) {
+				check_disk(&a);
+			};
 			if (theme::poll(&a.th)) {
 				view_invalidate(&a.v);
 			};
