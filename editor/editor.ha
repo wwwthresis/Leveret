@@ -43,6 +43,10 @@ export type editor = struct {
 	want_col: size,
 	// There are unsaved changes.
 	modified: bool,
+	// Length of undo_stack when the text was last saved, or -1 once that state is unreachable.
+	saved: int,
+	// New lines are inserted as \r\n.
+	crlf: bool,
 	undo_stack: []edit,
 	redo_stack: []edit,
 	last: change,
@@ -55,6 +59,8 @@ export fn new(buf: buffer::buffer) editor = editor {
 	anchor = 0,
 	want_col = 0,
 	modified = false,
+	saved = 0,
+	crlf = false,
 	undo_stack = [],
 	redo_stack = [],
 	last = change {
@@ -205,8 +211,22 @@ fn note_change(e: *editor, at: size, removed: []u8, inserted: []u8) void = {
 };
 
 fn clear_redo(e: *editor) void = {
+	// The saved text can only be in the redo stack if we undid past it.
+	if (e.saved > len(e.undo_stack): int) {
+		e.saved = -1;
+	};
 	free_edits(e.redo_stack);
 	delete(e.redo_stack[..]);
+};
+
+fn sync_modified(e: *editor) void = {
+	e.modified = e.saved < 0 || e.saved != len(e.undo_stack): int;
+};
+
+// Call after the text was written to disk.
+export fn mark_saved(e: *editor) void = {
+	e.saved = len(e.undo_stack): int;
+	e.modified = false;
 };
 
 // Puts the edit into the history (possibly merging).
@@ -217,7 +237,8 @@ fn record(e: *editor, rec: edit) void = {
 		free(rec.inserted);
 		return;
 	};
-	if (len(e.undo_stack) > 0) {
+	// Don't merge into the record that ends in the saved state.
+	if (len(e.undo_stack) > 0 && e.saved != len(e.undo_stack): int) {
 		let last = &e.undo_stack[len(e.undo_stack) - 1];
 		if (try_merge(last, rec)) {
 			free(rec.removed);
@@ -230,6 +251,10 @@ fn record(e: *editor, rec: edit) void = {
 		free(e.undo_stack[0].removed);
 		free(e.undo_stack[0].inserted);
 		delete(e.undo_stack[0]);
+		e.saved -= 1;
+		if (e.saved < 0) {
+			e.saved = -1;
+		};
 	};
 };
 
@@ -246,7 +271,6 @@ fn replace(e: *editor, at: size, n: size, ins: []u8) void = {
 
 	e.cur = at + len(ins);
 	e.anchor = e.cur;
-	e.modified = true;
 	sync_col(e);
 	note_change(e, at, removed, inserted);
 	record(e, edit {
@@ -256,6 +280,7 @@ fn replace(e: *editor, at: size, n: size, ins: []u8) void = {
 		cur_before = before,
 		cur_after = e.cur,
 	});
+	sync_modified(e);
 };
 
 // Undoes the last edit.
@@ -270,10 +295,10 @@ export fn undo(e: *editor) void = {
 	buffer::insert_bytes(&e.buf, rec.at, rec.removed);
 	e.cur = rec.cur_before;
 	e.anchor = e.cur;
-	e.modified = true;
 	sync_col(e);
 	note_change(e, rec.at, rec.inserted, rec.removed);
 	append(e.redo_stack, rec)!;
+	sync_modified(e);
 };
 
 // Returns the undone edit.
@@ -288,10 +313,10 @@ export fn redo(e: *editor) void = {
 	buffer::insert_bytes(&e.buf, rec.at, rec.inserted);
 	e.cur = rec.cur_after;
 	e.anchor = e.cur;
-	e.modified = true;
 	sync_col(e);
 	note_change(e, rec.at, rec.removed, rec.inserted);
 	append(e.undo_stack, rec)!;
+	sync_modified(e);
 };
 
 // ---- editing ----
@@ -550,6 +575,45 @@ fn content_is(e: *editor, want: str) bool = {
 	move_left(&e, false);
 	delete_next(&e);
 	assert(content_is(&e, "a"));
+	assert(e.modified);
+};
+
+@test fn undo_to_saved_state_is_clean() void = {
+	let e = new(buffer::new());
+	defer finish(&e);
+	insert_text(&e, strings::toutf8("ab"));
+	mark_saved(&e);
+	assert(!e.modified);
+	insert_text(&e, strings::toutf8("c"));
+	assert(e.modified);
+	undo(&e);
+	assert(!e.modified);
+	redo(&e);
+	assert(e.modified);
+};
+
+@test fn typing_after_save_does_not_swallow_the_saved_state() void = {
+	let e = new(buffer::new());
+	defer finish(&e);
+	insert_text(&e, strings::toutf8("a"));
+	mark_saved(&e);
+	// Same kind of edit as before: it must not merge into the saved one.
+	insert_text(&e, strings::toutf8("b"));
+	undo(&e);
+	assert(!e.modified);
+	assert(content_is(&e, "a"));
+};
+
+@test fn editing_after_undoing_past_the_save() void = {
+	let e = new(buffer::new());
+	defer finish(&e);
+	insert_text(&e, strings::toutf8("a"));
+	mark_saved(&e);
+	undo(&e);
+	assert(e.modified);
+	insert_text(&e, strings::toutf8("z"));
+	undo(&e);
+	// The saved text is gone for good, so the buffer is never clean again.
 	assert(e.modified);
 };
 

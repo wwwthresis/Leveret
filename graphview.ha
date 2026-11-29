@@ -1803,7 +1803,7 @@ fn edit_commit(a: *app) void = {
 	const text = buffer::to_bytes(&gv.ed.buf);
 	defer free(text);
 	editor::replace_text(&a.docs[di].ed, n.start, n.end - n.start, text);
-	gv.ed.modified = false;
+	editor::mark_saved(&gv.ed);
 	const now = buffer::to_bytes(&a.docs[di].ed.buf);
 	defer free(now);
 	graph::reindex_file(&gv.g, fi, now);

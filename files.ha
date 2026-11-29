@@ -74,6 +74,6 @@ fn save(ed: *editor::editor, path: str) bool = {
 	if (!write_file(path, data)) {
 		return false;
 	};
-	ed.modified = false;
+	editor::mark_saved(ed);
 	return true;
 };
