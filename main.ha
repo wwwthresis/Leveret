@@ -131,6 +131,9 @@ type doc = struct {
 	stale: bool,
 	// Saving over a changed file was already refused once.
 	overwrite_armed: bool,
+	// Edit counter at the last backup write, valid while `backed` is set.
+	backup_serial: u64,
+	backed: bool,
 };
 
 fn new_doc(e: editor::editor, path: str) doc = doc {
@@ -139,6 +142,8 @@ fn new_doc(e: editor::editor, path: str) doc = doc {
 	disk = stamp_of(path),
 	stale = false,
 	overwrite_armed = false,
+	backup_serial = 0,
+	backed = false,
 };
 
 // Hare has no closures, so action handlers receive *app.
@@ -310,6 +315,7 @@ fn close_tab(a: *app, i: size) void = {
 	};
 	editor::finish(&a.docs[i].ed);
 	if (len(a.docs[i].path) > 0) {
+		session::backup_remove(a.docs[i].path);
 		free(a.docs[i].path);
 	};
 	delete(a.docs[i]);
@@ -363,6 +369,7 @@ fn load_document(a: *app, path: str) bool = {
 		open_doc(a, e, path);
 		ui_select(&a.u, path);
 		note_recent(a, path);
+		recover_backup(a, find_doc(a, path));
 		return true;
 	case void =>
 		say(a, "Could not open the file");
@@ -593,6 +600,58 @@ fn do_save(a: *app) void = {
 	} else {
 		say(a, "Could not save the file");
 	};
+};
+
+// Keeps a copy of unsaved work so a crash doesn't lose it. Runs only after the typing stops.
+fn backup_docs(a: *app) void = {
+	for (let i = 0z; i < len(a.docs); i += 1) {
+		const d = &a.docs[i];
+		if (len(d.path) == 0) {
+			continue;
+		};
+		if (!d.ed.modified) {
+			if (d.backed) {
+				session::backup_remove(d.path);
+				d.backed = false;
+			};
+			continue;
+		};
+		if (d.backed && d.backup_serial == d.ed.last.serial) {
+			continue;
+		};
+		const data = buffer::to_bytes(&d.ed.buf);
+		defer free(data);
+		session::backup_write(d.path, data);
+		d.backed = true;
+		d.backup_serial = d.ed.last.serial;
+	};
+};
+
+// After a crash the backup is newer than the file: offer its text as an unsaved edit.
+fn recover_backup(a: *app, i: size) void = {
+	const d = &a.docs[i];
+	const st = match (os::stat(d.path)) {
+	case let st: fs::filestat =>
+		yield st;
+	case fs::error =>
+		return;
+	};
+	const data = match (session::backup_read(d.path, st.mtime.sec)) {
+	case let b: []u8 =>
+		yield b;
+	case void =>
+		return;
+	};
+	defer free(data);
+	const now = buffer::to_bytes(&d.ed.buf);
+	defer free(now);
+	if (bytes::equal(data, now)) {
+		session::backup_remove(d.path);
+		return;
+	};
+	editor::replace_text(&d.ed, 0, d.ed.buf.length, data);
+	editor::set_cursor(&d.ed, 0, false);
+	say(a, "Recovered unsaved changes from the last session");
 };
 
 // Re-reads document i from disk. The old text stays one undo away.
@@ -1488,6 +1547,7 @@ export fn main() void = {
 	if (len(start_path) > 0) {
 		set_path(&a, start_path);
 		note_recent(&a, start_path);
+		recover_backup(&a, 0);
 		free(start_path);
 		ui_select(&a.u, cur(&a).path);
 	};
@@ -1633,6 +1693,9 @@ export fn main() void = {
 			if (!a.gv.active) {
 				check_disk(&a);
 			};
+			if (sdl_get_ticks() - a.last_input >= 2000) {
+				backup_docs(&a);
+			};
 			if (theme::poll(&a.th)) {
 				view_invalidate(&a.v);
 			};
@@ -1756,6 +1819,11 @@ export fn main() void = {
 	};
 
 	save_session(&a);
+	for (let i = 0z; i < len(a.docs); i += 1) {
+		if (len(a.docs[i].path) > 0) {
+			session::backup_remove(a.docs[i].path);
+		};
+	};
 	session::recent_finish(&a.recent);
 	edit_close(&a, true);
 	free(shown_path);

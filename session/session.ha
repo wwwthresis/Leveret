@@ -229,3 +229,92 @@ fn write_state(name: str, text: str) void = {
 	recent_add(&l, "/x");
 	assert(len(l) == 2 && l[0] == "/x" && l[1] == "/y");
 };
+
+// ---- backups of unsaved work ----
+
+// One file per document under <state>/backup, named after a hash of its path.
+fn backup_path(path: str) str = {
+	const dir = config::state_dir();
+	defer free(dir);
+	if (len(dir) == 0) {
+		return "";
+	};
+	// FNV-1a: only has to spread paths apart
+	let h = 0xcbf29ce484222325u64;
+	const b = strings::toutf8(path);
+	for (let i = 0z; i < len(b); i += 1) {
+		h = (h ^ b[i]) * 0x100000001b3u64;
+	};
+	return fmt::asprintf("{}/backup/{:x}", dir, h)!;
+};
+
+export fn backup_write(path: str, data: []u8) void = {
+	const bp = backup_path(path);
+	defer free(bp);
+	if (len(bp) == 0) {
+		return;
+	};
+	const dir = paths_dirname(bp);
+	if (os::mkdirs(dir, 0o755) is fs::error) {
+		return;
+	};
+	const tmp = strings::concat(bp, ".tmp")!;
+	defer free(tmp);
+	const f = match (os::create(tmp, 0o600: fs::mode)) {
+	case let f: io::file =>
+		yield f;
+	case fs::error =>
+		return;
+	};
+	const ok = io::writeall(f, data) is size;
+	io::close(f)!;
+	if (ok) {
+		os::rename(tmp, bp): void;
+	} else {
+		os::remove(tmp): void;
+	};
+};
+
+export fn backup_remove(path: str) void = {
+	const bp = backup_path(path);
+	defer free(bp);
+	if (len(bp) > 0) {
+		os::remove(bp): void;
+	};
+};
+
+// The backup of path, if it is at least as new as the file (mtime in seconds).
+export fn backup_read(path: str, file_mtime: i64) ([]u8 | void) = {
+	const bp = backup_path(path);
+	defer free(bp);
+	if (len(bp) == 0) {
+		return;
+	};
+	match (os::stat(bp)) {
+	case let st: fs::filestat =>
+		if (st.mtime.sec < file_mtime) {
+			return;
+		};
+	case fs::error =>
+		return;
+	};
+	const f = match (os::open(bp)) {
+	case let f: io::file =>
+		yield f;
+	case fs::error =>
+		return;
+	};
+	defer io::close(f)!;
+	match (io::drain(f)) {
+	case let d: []u8 =>
+		return d;
+	case io::error =>
+		return;
+	};
+};
+
+// Directory part of a path made by backup_path (always has a slash).
+fn paths_dirname(p: str) str = {
+	const (dir, _) = strings::rcut(p, "/");
+	return dir;
+};
