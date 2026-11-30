@@ -47,6 +47,8 @@ export type editor = struct {
 	saved: int,
 	// New lines are inserted as \r\n.
 	crlf: bool,
+	// Indent unit found in the file; empty when it gave no clear answer.
+	indent: str,
 	undo_stack: []edit,
 	redo_stack: []edit,
 	last: change,
@@ -61,6 +63,7 @@ export fn new(buf: buffer::buffer) editor = editor {
 	modified = false,
 	saved = 0,
 	crlf = false,
+	indent = "",
 	undo_stack = [],
 	redo_stack = [],
 	last = change {
@@ -334,6 +337,62 @@ const CRLF: [2]u8 = [13, 10];
 
 // The line break this document uses.
 export fn eol(e: *editor) []u8 = if (e.crlf) CRLF[..] else LF[..];
+
+const SPACES: [_]str = ["", " ", "  ", "   ", "    ", "     ", "      ", "       ", "        "];
+
+// Guesses the indent unit from the first lines of a file: a tab, N spaces, or "" when unsure.
+export fn detect_indent(data: []u8) str = {
+	let tabs = 0z;
+	let deltas: [9]size = [0...];
+	let prev = 0z;
+	let lines = 0z;
+	let i = 0z;
+	for (i < len(data) && lines < 300) {
+		let end = i;
+		for (end < len(data) && data[end] != 10) {
+			end += 1;
+		};
+		lines += 1;
+		let w = i;
+		for (w < end && data[w] == 32) {
+			w += 1;
+		};
+		const spaces = w - i;
+		const blank = w >= end || data[w] == 13;
+		// " * text" inside block comments says nothing about indentation
+		const comment = spaces == 1 && data[w] == '*';
+		if (blank || comment) {
+			i = end + 1;
+			continue;
+		};
+		if (w == i && data[i] == 9) {
+			tabs += 1;
+			prev = 0;
+		} else {
+			const d = if (spaces > prev) spaces - prev else prev - spaces;
+			if (d >= 2 && d <= 8) {
+				deltas[d] += 1;
+			};
+			prev = spaces;
+		};
+		i = end + 1;
+	};
+	let best = 0z;
+	let n = 0z;
+	for (let d = 2z; d <= 8; d += 1) {
+		if (deltas[d] > n) {
+			best = d;
+			n = deltas[d];
+		};
+	};
+	if (tabs >= 2 && tabs > n) {
+		return "\t";
+	};
+	if (n >= 2) {
+		return SPACES[best];
+	};
+	return "";
+};
 
 // True if most of the line breaks in data are \r\n.
 export fn looks_crlf(data: []u8) bool = {
@@ -804,4 +863,12 @@ fn content_is(e: *editor, want: str) bool = {
 	const mixed = normalize_eol(&e, strings::toutf8("x\ny\r\nz"));
 	defer free(mixed);
 	assert(bytes::equal(mixed, strings::toutf8("x\r\ny\r\nz")));
+};
+
+@test fn indent_detection() void = {
+	assert(detect_indent(strings::toutf8("a\n\tb\n\t\tc\n\td\n")) == "\t");
+	assert(detect_indent(strings::toutf8("a {\n  b {\n    c;\n  }\n  d;\n}\n")) == "  ");
+	assert(detect_indent(strings::toutf8("a {\n    b;\n    c;\n    d;\n}\n")) == "    ");
+	assert(detect_indent(strings::toutf8("/*\n * x\n * y\n * z\n */\n")) == "");
+	assert(detect_indent(strings::toutf8("one line\n")) == "");
 };

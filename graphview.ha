@@ -1756,6 +1756,7 @@ fn edit_open(a: *app, i: size) void = {
 	editor::finish(&gv.ed);
 	gv.ed = editor::new(buffer::from_bytes(copy));
 	gv.ed.crlf = editor::looks_crlf(copy);
+	gv.ed.indent = editor::detect_indent(copy);
 	view_reset(&gv.edv);
 	view_set_lang(&gv.edv, path);
 	if (len(gv.edit_path) > 0) {

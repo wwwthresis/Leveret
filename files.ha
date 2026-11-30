@@ -156,6 +156,7 @@ fn open_editor(path: str) (editor::editor | void) = {
 	};
 	let ed = editor::new(buffer::from_bytes(data));
 	ed.crlf = editor::looks_crlf(data);
+	ed.indent = editor::detect_indent(data);
 	return ed;
 };
 

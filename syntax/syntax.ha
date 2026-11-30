@@ -254,10 +254,10 @@ export fn comment_markers(l: *const lang) (str, str) = {
 	return (l.block_open, l.block_close);
 };
 
-// One level of indentation: a tab for Go, 2 spaces for web/data languages, otherwise 4 spaces.
+// Default indent unit: tabs where the language's own style uses them, 2 spaces for web/data languages, else 4 spaces.
 export fn indent_unit(l: *const lang) str = {
 	switch (l.name) {
-	case "Go" =>
+	case "Hare", "Go", "C" =>
 		return "\t";
 	case "JavaScript", "TypeScript", "JSON", "YAML", "HTML", "CSS", "Lua" =>
 		return "  ";
@@ -1020,6 +1020,7 @@ fn kind_at(spans: []span, pos: size) kind = {
 	assert(comment_markers(py).0 == "#");
 	assert(colon_opens_block(py) && !colon_opens_block(rs));
 	assert(indent_unit(detect("main.go")) == "\t");
+	assert(indent_unit(detect("main.ha")) == "\t");
 	assert(indent_unit(detect("a.js")) == "  ");
 	assert(indent_unit(rs) == "    ");
 	const html = detect("a.html");

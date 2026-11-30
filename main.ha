@@ -511,6 +511,7 @@ fn reload_doc(a: *app, i: size) void = {
 	defer free(data);
 	const old = d.ed.cur;
 	d.ed.crlf = editor::looks_crlf(data);
+	d.ed.indent = editor::detect_indent(data);
 	editor::replace_text(&d.ed, 0, d.ed.buf.length, data);
 	editor::set_cursor(&d.ed, old, false);
 	editor::mark_saved(&d.ed);
@@ -1012,10 +1013,19 @@ fn do_comment(a: *app) void = {
 	};
 };
 
+// The file's own style wins over the language default.
+fn indent_unit(a: *app) str = {
+	const found = ted(a).indent;
+	if (len(found) > 0) {
+		return found;
+	};
+	return syntax::indent_unit(tlang(a));
+};
+
 // Tab indents a multi-line selection and inserts one unit otherwise; Shift+Tab removes one unit.
 fn do_tab(a: *app, shift: bool) void = {
 	const ed = ted(a);
-	const unit = syntax::indent_unit(tlang(a));
+	const unit = indent_unit(a);
 	if (shift) {
 		editor::dedent_lines(ed, unit);
 		return;
@@ -1029,11 +1039,11 @@ fn do_tab(a: *app, shift: bool) void = {
 };
 
 fn do_newline(a: *app) void = {
-	editor::newline_indent(ted(a), syntax::indent_unit(tlang(a)), syntax::colon_opens_block(tlang(a)));
+	editor::newline_indent(ted(a), indent_unit(a), syntax::colon_opens_block(tlang(a)));
 };
 
 fn type_text(a: *app, text: []u8) void = {
-	editor::type_char(ted(a), text, syntax::indent_unit(tlang(a)), syntax::quotes(tlang(a)));
+	editor::type_char(ted(a), text, indent_unit(a), syntax::quotes(tlang(a)));
 };
 
 fn handle_key(a: *app, k: key_event, page: size) void = {
