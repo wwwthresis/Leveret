@@ -170,6 +170,7 @@ type app = struct {
 	cfg_indent: str,
 	// Recently opened files and folders, newest first.
 	recent: []str,
+	greet: greet,
 	fontpath: str,
 	scale: f32,
 	running: bool,
@@ -1111,6 +1112,7 @@ fn open_find(a: *app) void = {
 
 fn editor_click(a: *app, x: f32, y: f32, clicks: u8) void = {
 	a.last_input = sdl_get_ticks();
+	greet_dismiss(&a.greet);
 	a.quit_armed = false;
 	const pos = view_hit(&a.v, &a.ecv, &cur(a).ed, x, y);
 	if (clicks >= 3) {
@@ -1213,6 +1215,7 @@ fn type_text(a: *app, text: []u8) void = {
 
 fn handle_key(a: *app, k: key_event, page: size) void = {
 	a.last_input = sdl_get_ticks();
+	greet_dismiss(&a.greet);
 	a.quit_armed = false;
 	if (a.u.about) {
 		a.u.about = false;
@@ -1530,6 +1533,7 @@ export fn main() void = {
 		ed_pt = font_pt,
 		cfg_indent = cfg.indent,
 		recent = session::recent_load(),
+		greet = greet { font = null, glyphs = [], title_w = 0.0, title_h = 0.0, subtitle = "", scene = mood::scene::MOTES, winter = false, born = 0, gone_at = 0, sticky = false },
 		fontpath = fontpath,
 		scale = scale,
 		running = true,
@@ -1567,6 +1571,19 @@ export fn main() void = {
 	};
 	if (len(arg) == 0 && cfg.restore_session) {
 		restore_session(&a);
+	};
+	{
+		const empty = len(a.docs) == 1 && len(a.docs[0].path) == 0 && a.docs[0].ed.buf.length == 0;
+		const name = mood::user_name();
+		defer free(name);
+		const gfont = match (find_asset("greeting.ttf")) {
+		case let p: str =>
+			yield p;
+		case void =>
+			yield strings::dup(a.fontpath)!;
+		};
+		defer free(gfont);
+		a.greet = greet_new(ren, gfont, 54.0f32 * a.scale, mood::now(), name, empty);
 	};
 
 	let q = queue { raw = [0...] };
@@ -1672,6 +1689,7 @@ export fn main() void = {
 				};
 			case let t: text_event =>
 				a.last_input = sdl_get_ticks();
+				greet_dismiss(&a.greet);
 				a.quit_armed = false;
 				if (a.u.prompt) {
 					ui_prompt_insert(&a.u, t.text);
@@ -1813,6 +1831,12 @@ export fn main() void = {
 			p = graph_frame(&a, &full, lay, &a.th, now_ns, idle, dt);
 		} else {
 			p = view_frame(&a.v, &ecv, &cur(&a).ed, &a.th, now_ns, idle);
+			if (a.greet.sticky && (len(a.docs) > 1 || len(cur(&a).path) > 0 || cur(&a).ed.buf.length > 0)) {
+				greet_dismiss(&a.greet);
+			};
+			if (greet_draw(&a.greet, &a.u, &ecv, &a.th)) {
+				p.animating = true;
+			};
 		};
 		ui_busy = ui_draw(&a.u, &full, &a.th, a.v.mascot, a.v.mascot_aspect, idle);
 		// After drawing: the hit list of this frame is complete only now.
@@ -1831,6 +1855,7 @@ export fn main() void = {
 		};
 	};
 	session::recent_finish(&a.recent);
+	greet_finish(&a.greet);
 	edit_close(&a, true);
 	free(shown_path);
 	gview_finish(&a.gv);
