@@ -91,13 +91,29 @@ leveret path/to/project # open a folder as a project
 
 ## Configuration
 
+Settings live in `~/.config/leveret/config` (or `$XDG_CONFIG_HOME/leveret/config`), one `key = value` per line:
+
+```ini
+# ~/.config/leveret/config
+font = /usr/share/fonts/TTF/MyMono.ttf
+font_size = 22
+tab_width = 4        # columns per tab stop
+indent = auto        # auto, tab, or a number of spaces; used when the file shows no style
+opacity = 92
+restore_session = true
+```
+
+The indent style of an opened file wins over `indent`; without a clear style, Hare, Go and C
+default to tabs. Environment variables override the file:
+
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `LEVERET_FONT` | Path to a `.ttf` font | auto-detected |
 | `LEVERET_OPACITY` | Background opacity, `0` to `100` | `92` |
 | `LEVERET_PERF` | Print graph frame times to the terminal | off |
 
-A real config file is planned, see the [roadmap](#roadmap).
+Open tabs, the project and the recent list are kept in `~/.local/state/leveret`. Unsaved edits are
+backed up there while you work and offered back after a crash.
 
 ## Keyboard shortcuts
 
@@ -115,6 +131,7 @@ A real config file is planned, see the [roadmap](#roadmap).
 | Indent / dedent | `Tab` / `Shift+Tab` |
 | Text zoom | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Rename file | `F2` |
+| Reload from disk | `Ctrl+Shift+R` |
 | **Code graph** | `Ctrl+Shift+G` |
 
 Inside the graph: `Space` focus, `1` `2` `3` depth, `D` direction, `T` tests, `K` kinds,
@@ -135,6 +152,7 @@ graph/                    graph model, layout, focus and filters (no GUI)
 editor/, buffer/          text editing core
 syntax/                   table-driven lexer
 search/, paths/, tree/    find, path helpers, project tree
+config/, session/         config file, saved session, recent files, backups
 theme/, anim/             colors and animation
 packaging/, tools/        desktop files, icon generator
 ```
@@ -142,7 +160,7 @@ packaging/, tools/        desktop files, icon generator
 The editing core and the graph model do not depend on SDL, so they can be tested on their own:
 
 ```sh
-hare test ./buffer ./editor ./graph ./syntax ./search
+hare test ./buffer ./editor ./graph ./syntax ./search ./config ./session
 ```
 
 ## Roadmap
@@ -150,7 +168,6 @@ hare test ./buffer ./editor ./graph ./syntax ./search
 - [ ] Fuzzy file open (`Ctrl+P`) and a command palette
 - [ ] Project-wide search and replace
 - [ ] Build and run panel with clickable errors
-- [ ] Config file
 - [ ] Language server support
 - [ ] Git status and an integrated terminal
 
