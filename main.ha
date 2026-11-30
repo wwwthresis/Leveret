@@ -455,6 +455,26 @@ fn restore_session(a: *app) void = {
 	};
 };
 
+fn external_terminal(a: *app) void = {
+	let dir = a.root;
+	if (len(dir) == 0 && len(cur(a).path) > 0) {
+		dir = paths::dirname(cur(a).path);
+	};
+	if (len(dir) == 0) {
+		match (os::getenv("HOME")) {
+		case let h: str =>
+			dir = h;
+		case void => void;
+		};
+	};
+	match (open_external_terminal(dir)) {
+	case let name: str =>
+		say(a, name);
+	case void =>
+		say(a, "No terminal emulator found (set $TERMINAL)");
+	};
+};
+
 // Picks an entry of the File menu's recent list.
 fn open_recent(a: *app, i: size) void = {
 	if (i >= len(a.recent)) {
@@ -942,6 +962,10 @@ fn run_action(a: *app, act: action) void = {
 		close_tab(a, a.u.picked);
 	case action::OPEN_RECENT =>
 		open_recent(a, a.u.picked);
+	case action::TERMINAL =>
+		tpanel_toggle(a);
+	case action::EXTERNAL_TERMINAL =>
+		external_terminal(a);
 	case action::FOCUS_FIND =>
 		a.u.focus_repl = false;
 	case action::FOCUS_REPLACE =>
@@ -1802,6 +1826,7 @@ export fn main() void = {
 			append(a.u.tab_mod, a.docs[i].ed.modified)!;
 		};
 		a.u.recent = a.recent;
+		a.u.term_on = a.term.open;
 		a.u.tab_active = a.active;
 		a.u.line = buffer::line_of(&cur(&a).ed.buf, cur(&a).ed.cur) + 1;
 		a.u.col = column_of(&cur(&a).ed);

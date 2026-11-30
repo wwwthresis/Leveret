@@ -27,6 +27,8 @@ type action = enum u8 {
 	SAVE,
 	SAVE_AS,
 	RELOAD,
+	TERMINAL,
+	EXTERNAL_TERMINAL,
 	OPEN_RECENT,
 	RENAME,
 	OPEN_PROJECT,
@@ -112,6 +114,8 @@ const project_items: [_]item = [
 	item { label = "New project…", hint = "", act = action::NEW_PROJECT },
 	item { label = "New folder", hint = "", act = action::NEW_FOLDER },
 	item { label = "Refresh tree", hint = "", act = action::REFRESH },
+	item { label = "Terminal", hint = "Ctrl+`", act = action::TERMINAL },
+	item { label = "Open in external terminal", hint = "", act = action::EXTERNAL_TERMINAL },
 ];
 
 // How many parts of the window the project panel may take.
@@ -142,6 +146,7 @@ type ui = struct {
 	picked: size,
 	// Graph mode is on (the toolbar button is lit).
 	graph_on: bool,
+	term_on: bool,
 	// Atlas of file/folder icons (null if assets/icons.bmp is missing).
 	icons: nullable *opaque,
 
@@ -219,6 +224,7 @@ fn ui_new() ui = {
 		picked = 0,
 		icons = null,
 		graph_on = false,
+		term_on = false,
 		tab_paths = [],
 		recent = [],
 		tab_mod = [],
@@ -807,7 +813,8 @@ fn draw_toolbar(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	x += tbutton(u, cv, th, action::UNDO, "Undo", x, by, bh, false, false) + 4.0f32 * s;
 	x += tbutton(u, cv, th, action::REDO, "Redo", x, by, bh, false, false) + 4.0f32 * s;
 	x += tbutton(u, cv, th, action::FIND, "Find", x, by, bh, false, u.find) + 4.0f32 * s;
-	x += tbutton(u, cv, th, action::GRAPH, "Graph", x, by, bh, false, u.graph_on);
+	x += tbutton(u, cv, th, action::GRAPH, "Graph", x, by, bh, false, u.graph_on) + 4.0f32 * s;
+	x += tbutton(u, cv, th, action::TERMINAL, "Terminal", x, by, bh, false, u.term_on);
 
 	// Right to left: "About Leveret" and window opacity.
 	let r = cv.w - 10.0f32 * s;
