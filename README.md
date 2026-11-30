@@ -101,6 +101,7 @@ tab_width = 4        # columns per tab stop
 indent = auto        # auto, tab, or a number of spaces; used when the file shows no style
 opacity = 92
 restore_session = true
+theme = auto         # auto (Hearth in winter), hearth, default
 ```
 
 The indent style of an opened file wins over `indent`; without a clear style, Hare, Go and C
@@ -114,6 +115,11 @@ default to tabs. Environment variables override the file:
 
 Open tabs, the project and the recent list are kept in `~/.local/state/leveret`. Unsaved edits are
 backed up there while you work and offered back after a crash.
+
+Hearth is a warm dark theme (amber, pine and cranberry), picked automatically from December to
+February. In the code graph it turns the links into a string of lights and frosts the cards that
+are out of focus. On start Leveret greets you by name with a scene for the season and the hour;
+`LEVERET_NOW=12-24-19` pretends it is Dec 24th, 19:00 to preview them.
 
 ## Keyboard shortcuts
 
@@ -188,3 +194,5 @@ Leveret's source code is released under the [MIT License](LICENSE).
   and is *not* covered by Leveret's license; follow the Hare project's terms if you reuse it.
 - **File icons.** [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme), MIT, see [`assets/ICONS-LICENSE.txt`](assets/ICONS-LICENSE.txt).
 - Built with [Hare](https://harelang.org) and [SDL3](https://libsdl.org). Inspired by Zed, Helix and Lapce.
+
+The greeting uses Playfair Display Italic under the SIL Open Font License (`assets/GREETING-FONT-LICENSE.txt`).
