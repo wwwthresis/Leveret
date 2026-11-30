@@ -27,6 +27,7 @@ type action = enum u8 {
 	SAVE,
 	SAVE_AS,
 	RELOAD,
+	OPEN_RECENT,
 	RENAME,
 	OPEN_PROJECT,
 	NEW_PROJECT,
@@ -146,6 +147,8 @@ type ui = struct {
 
 	// Tab bar. The strings are borrowed from the documents and refilled each frame.
 	tab_paths: []str,
+	// Recent files and folders for the File menu (borrowed from the app).
+	recent: []str,
 	tab_mod: []bool,
 	tab_active: size,
 
@@ -217,6 +220,7 @@ fn ui_new() ui = {
 		icons = null,
 		graph_on = false,
 		tab_paths = [],
+		recent = [],
 		tab_mod = [],
 		tab_active = 0,
 		menu = action::NONE,
@@ -452,7 +456,7 @@ fn ui_mouse_down(u: *ui, x: f32, y: f32) action = {
 			ui_select(u, u.tr.entries[h.arg].path);
 		};
 		return action::TREE_ROW;
-	case action::TAB_SELECT, action::TAB_CLOSE =>
+	case action::TAB_SELECT, action::TAB_CLOSE, action::OPEN_RECENT =>
 		u.menu = action::NONE;
 		u.picked = h.arg;
 		return h.act;
@@ -981,6 +985,9 @@ fn draw_sidebar(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	add_hit(u, action::SPLITTER, 0, sx - 2.0f32 * s, top, 8.0f32 * s, bot - top);
 };
 
+// How many recent entries the File menu shows.
+def MENU_RECENT: size = 8;
+
 fn draw_menu(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	if (u.menu == action::NONE) {
 		return;
@@ -996,6 +1003,11 @@ fn draw_menu(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	// Click outside the menu closes it.
 	add_hit(u, action::DISMISS, 0, 0.0, 0.0, cv.w, cv.h);
 
+	let nrec = 0z;
+	if (u.menu == action::MENU_FILE) {
+		nrec = if (len(u.recent) > MENU_RECENT) MENU_RECENT else len(u.recent);
+	};
+	const sep = if (nrec > 0) 12.0f32 * s else 0.0f32;
 	let w = 0.0f32;
 	for (let i = 0z; i < len(items); i += 1) {
 		const iw = text_w(u, cv, items[i].label) + text_w(u, cv, items[i].hint) + 70.0f32 * s;
@@ -1003,9 +1015,15 @@ fn draw_menu(u: *ui, cv: *canvas, th: *theme::theme) void = {
 			w = iw;
 		};
 	};
+	for (let i = 0z; i < nrec; i += 1) {
+		const iw = text_w(u, cv, name_of_file(u.recent[i])) + text_w(u, cv, recent_hint(u.recent[i])) + 70.0f32 * s;
+		if (iw > w) {
+			w = iw;
+		};
+	};
 	const ih = 32.0f32 * s;
 	const top = TOOLBAR_H * s - 4.0f32 * s;
-	const h = (len(items): f32) * ih + 12.0f32 * s;
+	const h = ((len(items) + nrec): f32) * ih + sep + 12.0f32 * s;
 	rrect(u, ren, mx + 3.0f32 * s, top + 4.0f32 * s, w, h, 10.0f32 * s, theme::rgb { r = 0, g = 0, b = 0 }, 0.28f32);
 	rrect(u, ren, mx - 1.0f32, top - 1.0f32, w + 2.0f32, h + 2.0f32, 10.0f32 * s, th.accent, 0.35f32);
 	rrect(u, ren, mx, top, w, h, 10.0f32 * s, panel_color(th, 0.10f32), 0.98f32);
@@ -1022,7 +1040,27 @@ fn draw_menu(u: *ui, cv: *canvas, th: *theme::theme) void = {
 		draw_text(u, cv, items[i].hint, mx + w - hw - 16.0f32 * s, ty, dim, 1.0f32);
 		add_hit(u, items[i].act, 0, mx + 4.0f32 * s, y, w - 8.0f32 * s, ih);
 	};
+	if (nrec > 0) {
+		const sy = top + 6.0f32 * s + (len(items): f32) * ih + sep / 2.0f32;
+		fill(ren, mx + 14.0f32 * s, sy, w - 28.0f32 * s, 1.0f32, dim, 0.5f32);
+	};
+	for (let i = 0z; i < nrec; i += 1) {
+		const y = top + 6.0f32 * s + ((len(items) + i): f32) * ih + sep;
+		const hov = over(u, mx, y, w, ih);
+		if (hov) {
+			rrect(u, ren, mx + 5.0f32 * s, y, w - 10.0f32 * s, ih, 7.0f32 * s, th.accent, 0.22f32);
+		};
+		const ty = y + (ih - cv.lh) / 2.0f32;
+		draw_text(u, cv, name_of_file(u.recent[i]), mx + 16.0f32 * s, ty, th.fg, 1.0f32);
+		const hint = recent_hint(u.recent[i]);
+		const hw = text_w(u, cv, hint);
+		draw_text(u, cv, hint, mx + w - hw - 16.0f32 * s, ty, dim, 1.0f32);
+		add_hit(u, action::OPEN_RECENT, i, mx + 4.0f32 * s, y, w - 8.0f32 * s, ih);
+	};
 };
+
+// Folder the recent entry lives in, shown dimmed next to its name.
+fn recent_hint(path: str) str = paths::basename(paths::dirname(path));
 
 // Tab bar above the editor.
 fn draw_tabs(u: *ui, cv: *canvas, th: *theme::theme) void = {

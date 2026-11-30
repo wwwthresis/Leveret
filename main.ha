@@ -8,6 +8,7 @@ use bytes;
 use paths;
 use search;
 use theme;
+use session;
 use syntax;
 use tree;
 use strconv;
@@ -161,6 +162,8 @@ type app = struct {
 	ed_pt: f32,
 	// Indent unit from the config file ("" = language default).
 	cfg_indent: str,
+	// Recently opened files and folders, newest first.
+	recent: []str,
 	fontpath: str,
 	scale: f32,
 	running: bool,
@@ -359,6 +362,7 @@ fn load_document(a: *app, path: str) bool = {
 	case let e: editor::editor =>
 		open_doc(a, e, path);
 		ui_select(&a.u, path);
+		note_recent(a, path);
 		return true;
 	case void =>
 		say(a, "Could not open the file");
@@ -380,7 +384,85 @@ fn drop_path(a: *app, path: str) void = {
 	};
 };
 
+// Writes the open tabs and the project so the next start without arguments can pick them up.
+fn save_session(a: *app) void = {
+	let files: []session::entry = [];
+	defer free(files);
+	let active = 0z;
+	for (let i = 0z; i < len(a.docs); i += 1) {
+		const d = &a.docs[i];
+		if (len(d.path) == 0) {
+			continue;
+		};
+		if (i == a.active) {
+			active = len(files);
+		};
+		append(files, session::entry {
+			path = d.path,
+			line = buffer::line_of(&d.ed.buf, d.ed.cur),
+		})!;
+	};
+	if (len(files) == 0 && len(a.root) == 0) {
+		return;
+	};
+	session::save(a.root, files, active);
+};
+
+// Reopens what save_session recorded; files that are gone are skipped.
+fn restore_session(a: *app) void = {
+	let s = session::load();
+	defer session::finish(&s);
+	if (len(s.root) > 0) {
+		match (os::stat(s.root)) {
+		case let st: fs::filestat =>
+			if (fs::isdir(st.mode)) {
+				set_str(&a.root, s.root);
+				ui_set_project(&a.u, a.root);
+			};
+		case fs::error => void;
+		};
+	};
+	let opened: []size = [];
+	defer free(opened);
+	for (let i = 0z; i < len(s.files); i += 1) {
+		const f = s.files[i];
+		if (!load_document(a, f.path)) {
+			continue;
+		};
+		// loading may reuse the empty first tab instead of adding one
+		const idx = find_doc(a, f.path);
+		if (idx < len(a.docs)) {
+			editor::goto_line(&a.docs[idx].ed, f.line + 1);
+			append(opened, idx)!;
+		};
+	};
+	if (s.active < len(opened)) {
+		switch_tab(a, opened[s.active]);
+	};
+};
+
+// Picks an entry of the File menu's recent list.
+fn open_recent(a: *app, i: size) void = {
+	if (i >= len(a.recent)) {
+		return;
+	};
+	// the list is reordered while opening, so keep our own copy of the path
+	const path = strings::dup(a.recent[i])!;
+	defer free(path);
+	drop_path(a, path);
+};
+
+// Remembers a path for the recent list.
+fn note_recent(a: *app, path: str) void = {
+	if (len(path) == 0) {
+		return;
+	};
+	session::recent_add(&a.recent, path);
+	session::recent_save(a.recent);
+};
+
 fn open_project(a: *app, dir: str) void = {
+	note_recent(a, dir);
 	set_str(&a.root, dir);
 	ui_set_project(&a.u, a.root);
 	const m = fmt::asprintf("Project: {}", paths::basename(dir))!;
@@ -792,6 +874,8 @@ fn run_action(a: *app, act: action) void = {
 		switch_tab(a, a.u.picked);
 	case action::TAB_CLOSE =>
 		close_tab(a, a.u.picked);
+	case action::OPEN_RECENT =>
+		open_recent(a, a.u.picked);
 	case action::FOCUS_FIND =>
 		a.u.focus_repl = false;
 	case action::FOCUS_REPLACE =>
@@ -1380,6 +1464,7 @@ export fn main() void = {
 		efont = efont,
 		ed_pt = font_pt,
 		cfg_indent = cfg.indent,
+		recent = session::recent_load(),
 		fontpath = fontpath,
 		scale = scale,
 		running = true,
@@ -1402,13 +1487,20 @@ export fn main() void = {
 	a.u.opacity_pct = (a.th.opacity * 100.0f32 + 0.5f32): u32;
 	if (len(start_path) > 0) {
 		set_path(&a, start_path);
+		note_recent(&a, start_path);
 		free(start_path);
 		ui_select(&a.u, cur(&a).path);
 	};
 	if (len(start_root) > 0) {
 		set_str(&a.root, start_root);
+		if (len(arg) > 0 && len(a.docs[0].path) == 0) {
+			note_recent(&a, start_root);
+		};
 		free(start_root);
 		ui_set_project(&a.u, a.root);
+	};
+	if (len(arg) == 0 && cfg.restore_session) {
+		restore_session(&a);
 	};
 
 	let q = queue { raw = [0...] };
@@ -1596,6 +1688,7 @@ export fn main() void = {
 			append(a.u.tab_paths, a.docs[i].path)!;
 			append(a.u.tab_mod, a.docs[i].ed.modified)!;
 		};
+		a.u.recent = a.recent;
 		a.u.tab_active = a.active;
 		a.u.line = buffer::line_of(&cur(&a).ed.buf, cur(&a).ed.cur) + 1;
 		a.u.col = column_of(&cur(&a).ed);
@@ -1662,6 +1755,8 @@ export fn main() void = {
 		sdl_render_present(ren);
 	};
 
+	save_session(&a);
+	session::recent_finish(&a.recent);
 	edit_close(&a, true);
 	free(shown_path);
 	gview_finish(&a.gv);
