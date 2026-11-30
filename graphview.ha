@@ -843,6 +843,20 @@ fn on_screen(gv: *gview, x0: f32, y0: f32, x1: f32, y1: f32) bool = {
 };
 
 // Links between single cards: all of them (detail) or only the ones of the focused card.
+// Bulb color of the e-th link: amber, cranberry, pine and cream take turns.
+fn garland_color(th: *theme::theme, e: size) theme::rgb = {
+	switch (e % 4) {
+	case 0 =>
+		return th.accent;
+	case 1 =>
+		return th.syn[1];
+	case 2 =>
+		return th.syn[4];
+	case =>
+		return th.syn[3];
+	};
+};
+
 fn draw_card_edges(gv: *gview, th: *theme::theme, ren: *opaque, detail: bool, has_hot: bool, hot: size) void = {
 	const s = gv.scale;
 	const z = gv.zoom;
@@ -873,12 +887,23 @@ fn draw_card_edges(gv: *gview, th: *theme::theme, ren: *opaque, detail: bool, ha
 		if (has_hot) {
 			alpha = if (is_hot) 0.95f32 else 0.06f32;
 		};
-		const col = if (is_hot) th.accent else node_color(gv, th, ed.to);
+		let col = if (is_hot) th.accent else node_color(gv, th, ed.to);
+		if (th.hearth) {
+			col = if (is_hot) th.accent else garland_color(th, e);
+			if (!has_hot) {
+				alpha = 0.6f32;
+			};
+		};
 		let hw = (if (is_hot) 1.7f32 else 1.0f32) * s * (if (z < 0.5f32) 0.5f32 + z else 1.0f32);
 		if (hw < 0.6f32) {
 			hw = 0.6f32;
 		};
 		const head = 12.0f32 * s * (if (z < 0.6f32) 0.6f32 + z * 0.5f32 else 1.0f32);
+		if (th.hearth) {
+			// soft halo under the line, like a lit string of bulbs
+			arrow_between(gv, ax, ay, na.w * z / 2.0f32 + 3.0f32 * z, na.h * z / 2.0f32 + 3.0f32 * z,
+				bx, by, nb.w * z / 2.0f32 + 5.0f32 * z, nb.h * z / 2.0f32 + 5.0f32 * z, hw * 3.4f32, head, col, alpha * 0.16f32);
+		};
 		arrow_between(gv, ax, ay, na.w * z / 2.0f32 + 3.0f32 * z, na.h * z / 2.0f32 + 3.0f32 * z,
 			bx, by, nb.w * z / 2.0f32 + 5.0f32 * z, nb.h * z / 2.0f32 + 5.0f32 * z, hw, head, col, alpha);
 	};
@@ -1308,8 +1333,16 @@ fn draw_card(a: *app, full: *canvas, th: *theme::theme, i: size, dim: bool) void
 	const selected = gv.has_sel && gv.sel == i;
 	const hovered = gv.has_hover && gv.hover == i;
 	const editing = gv.editing && gv.edit_node == i;
-	const kcol = node_color(gv, th, i);
+	let kcol = node_color(gv, th, i);
 	const k = if (dim) 0.4f32 else 1.0f32;
+	const frozen = th.hearth && dim;
+	// Hearth: cards next to the focus glow amber, the rest frost over
+	const lit = th.hearth && !dim && (gv.has_sel || gv.has_hover) && gv.near[i];
+	if (frozen) {
+		kcol = theme::frost(kcol, 60);
+	} else if (lit) {
+		kcol = th.accent;
+	};
 	const r = 10.0f32 * s * z;
 
 	if (z >= 0.3f32) {
@@ -1322,9 +1355,16 @@ fn draw_card(a: *app, full: *canvas, th: *theme::theme, i: size, dim: bool) void
 	if (selected) {
 		edge_a = 1.0f32;
 	};
+	if (lit && !selected) {
+		edge_a = 0.75f32;
+	};
 	const ecol = if (selected) th.accent else kcol;
+	if (th.hearth && (selected || lit)) {
+		const g = (if (selected) 9.0f32 else 5.0f32) * s * z;
+		rrect(u, ren, x - g, y - g, w + 2.0f32 * g, h + 2.0f32 * g, r + g, th.accent, if (selected) 0.16f32 else 0.08f32);
+	};
 	rrect(u, ren, x - 1.5f32 * s * z, y - 1.5f32 * s * z, w + 3.0f32 * s * z, h + 3.0f32 * s * z, r + 1.5f32, ecol, edge_a * k);
-	rrect(u, ren, x, y, w, h, r, panel_color(th, 0.075f32), 0.985f32);
+	rrect(u, ren, x, y, w, h, r, if (frozen) theme::frost(panel_color(th, 0.075f32), 22) else panel_color(th, 0.075f32), 0.985f32);
 
 	const hh = (gv.g_lh + 12.0f32 * s) * z;
 	rrect(u, ren, x, y, w, hh, r, kcol, 0.16f32 * k);
@@ -1342,7 +1382,8 @@ fn draw_card(a: *app, full: *canvas, th: *theme::theme, i: size, dim: bool) void
 	draw_row_z(gv, ren, th, kr, x + pad, ty, z, inner, 0.95f32 * k, &kcol);
 	const kw = kr.w * z + 8.0f32 * s * z;
 	const nr = grow(gv, ren, i * 16 + 1, strings::toutf8(n.name), plain_lang());
-	draw_row_z(gv, ren, th, nr, x + pad + kw, ty, z, inner - kw, k, &th.fg);
+	const namecol = if (frozen) theme::frost(th.fg, 35) else th.fg;
+	draw_row_z(gv, ren, th, nr, x + pad + kw, ty, z, inner - kw, k, &namecol);
 	if (z < 0.42f32) {
 		return;
 	};
