@@ -27,6 +27,8 @@ export type theme = struct {
 	path: str,
 	// The last content read from scheme.json, used to notice changes.
 	source: []u8,
+	// Fixed Hearth palette: the Caelestia scheme is ignored.
+	hearth: bool,
 };
 
 def DEFAULT_OPACITY: f32 = 0.92;
@@ -42,6 +44,7 @@ export fn new() theme = {
 		syn = [rgb { r = 0, g = 0, b = 0 }...],
 		path = "",
 		source = [],
+		hearth = false,
 	};
 	match (os::getenv("LEVERET_OPACITY")) {
 	case let s: str =>
@@ -66,7 +69,7 @@ export fn finish(th: *theme) void = {
 
 // Checks whether the Caelestia scheme has changed.
 export fn poll(th: *theme) bool = {
-	if (len(th.path) == 0) {
+	if (th.hearth || len(th.path) == 0) {
 		return false;
 	};
 	const data = match (read_quiet(th.path)) {
@@ -102,6 +105,29 @@ export fn apply_scheme(th: *theme, src: []u8) bool = {
 	palette(th, src);
 	return true;
 };
+
+// Hearth: warm dark brown, amber for focus, pine and cranberry in the code.
+export fn use_hearth(th: *theme) void = {
+	th.hearth = true;
+	th.bg = rgb { r = 30, g = 23, b = 20 };
+	th.fg = rgb { r = 240, g = 228, b = 208 };
+	th.accent = rgb { r = 237, g = 170, b = 72 };
+	th.selection = rgb { r = 92, g = 58, b = 36 };
+	const hex: [_]str = [
+		"f0e4d0", "dc5a6e", "ecb04e", "f2d08c", "92c48a", "b9dba2",
+		"e58b4c", "", "e8828d", "d2a679", "6fb09c", "e8c27c",
+	];
+	for (let i = 0z; i < len(hex); i += 1) {
+		if (len(hex[i]) > 0) {
+			th.syn[i] = parse_hex(strings::toutf8(hex[i])) as rgb;
+		};
+	};
+	th.syn[0] = th.fg;
+	th.syn[7] = mix(th.fg, th.bg, 48);
+};
+
+// Pulls a color toward cold blue-grey: what Hearth does to cards out of focus.
+export fn frost(c: rgb, amount: u32) rgb = mix(c, rgb { r = 120, g = 150, b = 190 }, amount);
 
 // ---- parsing ----
 
@@ -388,4 +414,16 @@ export fn palette(th: *theme, src: []u8) void = {
 	// A light background switches to the light palette.
 	assert(apply_scheme(&th, strings::toutf8("{\"colours\": {\"surface\": \"fafafa\", \"onSurface\": \"202020\"}}")));
 	assert(th.syn[1].r == 0x88);
+};
+
+@test fn hearth_is_warm_and_sticky() void = {
+	let th = new();
+	defer finish(&th);
+	use_hearth(&th);
+	assert(th.bg.r > th.bg.b);
+	assert(th.accent.r > th.accent.b);
+	// the scheme poll no longer touches it
+	assert(!poll(&th));
+	const f = frost(th.accent, 60);
+	assert(f.b > th.accent.b && f.r < th.accent.r);
 };

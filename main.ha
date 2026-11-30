@@ -8,6 +8,7 @@ use bytes;
 use paths;
 use search;
 use theme;
+use mood;
 use session;
 use syntax;
 use tree;
@@ -1446,6 +1447,11 @@ export fn main() void = {
 	defer theme::finish(&th);
 	if (cfg.opacity >= 0 && os::getenv("LEVERET_OPACITY") is void) {
 		th.opacity = (cfg.opacity: f32) / 100.0f32;
+	};
+	const hearth = cfg.theme == "hearth"
+		|| (cfg.theme == "auto" && mood::winter(mood::now()));
+	if (hearth) {
+		theme::use_hearth(&th);
 	};
 	theme::poll(&th);
 

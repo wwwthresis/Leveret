@@ -18,6 +18,8 @@ export type config = struct {
 	// Window opacity in percent; -1 keeps the theme's.
 	opacity: i32,
 	restore_session: bool,
+	// "auto" (Hearth in winter), "default" (follow the system scheme) or "hearth".
+	theme: str,
 	// Lines that couldn't be understood, for the caller to report.
 	problems: []str,
 };
@@ -31,6 +33,7 @@ export fn new() config = config {
 	indent = "",
 	opacity = -1,
 	restore_session = true,
+	theme = "auto",
 	problems = [],
 };
 
@@ -179,6 +182,17 @@ fn set(c: *config, key: str, val: str) bool = {
 			return false;
 		};
 		c.opacity = v;
+	case "theme" =>
+		switch (val) {
+		case "auto" =>
+			c.theme = "auto";
+		case "default" =>
+			c.theme = "default";
+		case "hearth" =>
+			c.theme = "hearth";
+		case =>
+			return false;
+		};
 	case "restore_session" =>
 		switch (val) {
 		case "true", "yes", "on" =>
