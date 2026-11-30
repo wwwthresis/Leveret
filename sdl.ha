@@ -40,6 +40,8 @@ def SDLK_KP_PLUS: u32 = 0x40000057;
 def SDLK_KP_MINUS: u32 = 0x40000056;
 def SDLK_KP_0: u32 = 0x40000062;
 def SDLK_RETURN: u32 = 0x0D;
+def SDLK_GRAVE: u32 = 0x60;
+def SDLK_INSERT: u32 = 0x40000049;
 def SDLK_DELETE: u32 = 0x7F;
 def SDLK_ESCAPE: u32 = 0x1B;
 // Letters arrive in lowercase; with Shift/CapsLock uppercase is possible too (code - 0x20).

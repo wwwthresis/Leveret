@@ -113,7 +113,7 @@ export fn write(p: *pty, data: []u8) void = {
 	};
 };
 
-export fn resize(p: *pty, cols: u16, rows: u16) void = {
+export fn resize_pty(p: *pty, cols: u16, rows: u16) void = {
 	let ws = winsize { rows = rows, cols = cols, xpixel = 0, ypixel = 0 };
 	match (rt::ioctl(p.fd, TIOCSWINSZ, &ws: *opaque)) {
 	case => void;

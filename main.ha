@@ -7,6 +7,7 @@ use os;
 use bytes;
 use paths;
 use search;
+use term;
 use theme;
 use mood;
 use session;
@@ -171,6 +172,10 @@ type app = struct {
 	// Recently opened files and folders, newest first.
 	recent: []str,
 	greet: greet,
+	term: tpanel,
+	// editor area height and bottom edge of the last frame, for dragging the panel's top edge
+	term_area_h: f32,
+	term_area_bottom: f32,
 	fontpath: str,
 	scale: f32,
 	running: bool,
@@ -1113,6 +1118,7 @@ fn open_find(a: *app) void = {
 fn editor_click(a: *app, x: f32, y: f32, clicks: u8) void = {
 	a.last_input = sdl_get_ticks();
 	greet_dismiss(&a.greet);
+	a.term.focus = false;
 	a.quit_armed = false;
 	const pos = view_hit(&a.v, &a.ecv, &cur(a).ed, x, y);
 	if (clicks >= 3) {
@@ -1216,6 +1222,13 @@ fn type_text(a: *app, text: []u8) void = {
 fn handle_key(a: *app, k: key_event, page: size) void = {
 	a.last_input = sdl_get_ticks();
 	greet_dismiss(&a.greet);
+	if ((k.mods & KMOD_CTRL) != 0 && k.key == SDLK_GRAVE) {
+		tpanel_toggle(a);
+		return;
+	};
+	if (a.term.open && a.term.focus && tpanel_key(a, k)) {
+		return;
+	};
 	a.quit_armed = false;
 	if (a.u.about) {
 		a.u.about = false;
@@ -1533,6 +1546,9 @@ export fn main() void = {
 		ed_pt = font_pt,
 		cfg_indent = cfg.indent,
 		recent = session::recent_load(),
+		term = tpanel_new(),
+		term_area_h = 1.0,
+		term_area_bottom = 0.0,
 		greet = greet { font = null, glyphs = [], title_w = 0.0, title_h = 0.0, subtitle = "", scene = mood::scene::MOTES, winter = false, born = 0, gone_at = 0, sticky = false },
 		fontpath = fontpath,
 		scale = scale,
@@ -1645,7 +1661,9 @@ export fn main() void = {
 					};
 				};
 			case let w: wheel_event =>
-				if (a.gv.active && a.u.mx > a.u.sb_cur && !ui_modal(&a.u)) {
+				if (in_panel(&a.term, a.u.mx, a.u.my)) {
+					tpanel_wheel(&a.term, w.dy);
+				} else if (a.gv.active && a.u.mx > a.u.sb_cur && !ui_modal(&a.u)) {
 					graph_wheel(&a, w.dy, (sdl_get_mod_state() & KMOD_CTRL) != 0);
 				} else if ((sdl_get_mod_state() & KMOD_CTRL) != 0 && a.u.mx > a.u.sb_cur) {
 					if (w.dy > 0.0f32) {
@@ -1661,6 +1679,9 @@ export fn main() void = {
 				const myp = m.y * ratio;
 				if (m.kind == 0) {
 					ui_mouse_move(&a.u, mxp, myp, a.scale, cw: f32);
+					if (a.term.selecting || a.term.resizing) {
+						tpanel_move(&a, mxp, myp, a.term_area_h, a.term_area_bottom);
+					};
 					if (a.gv.drag != drag_kind::NONE) {
 						graph_move(&a, mxp, myp);
 					};
@@ -1669,6 +1690,8 @@ export fn main() void = {
 						editor::set_cursor(&cur(&a).ed, pos, true);
 						a.last_input = sdl_get_ticks();
 					};
+				} else if (m.kind == 1 && m.button == 1 && tpanel_down(&a, mxp, myp)) {
+					a.last_input = sdl_get_ticks();
 				} else if (m.kind == 1 && m.button != 1 && a.gv.active && !ui_modal(&a.u) && in_area(&a.gv, mxp, myp)) {
 					graph_down(&a, mxp, myp, m.clicks, m.button);
 				} else if (m.kind == 1 && m.button == 1) {
@@ -1683,6 +1706,7 @@ export fn main() void = {
 						run_action(&a, act);
 					};
 				} else if (m.kind == 2) {
+					tpanel_up(&a.term);
 					ui_mouse_up(&a.u);
 					a.dragging_text = false;
 					graph_up(&a);
@@ -1698,6 +1722,8 @@ export fn main() void = {
 					if (in_query(&a)) {
 						find_go(&a, true, true);
 					};
+				} else if (a.term.open && a.term.focus) {
+					tpanel_text(&a.term, t.text);
 				} else if (!a.u.about && (!a.gv.active || a.gv.editing)) {
 					type_text(&a, t.text);
 				};
@@ -1797,13 +1823,16 @@ export fn main() void = {
 			w = cw: f32, h = ch: f32,
 			lh = ttf_get_font_line_skip(a.font): f32, scale = a.scale,
 		};
+		const term_h = tpanel_height(&a.term, lay.h, dt);
+		a.term_area_h = lay.h;
+		a.term_area_bottom = lay.y + lay.h;
 		let ecv = full;
 		ecv.font = a.efont;
 		ecv.lh = ttf_get_font_line_skip(a.efont): f32;
 		ecv.ox = lay.x;
 		ecv.oy = lay.y;
 		ecv.w = lay.w;
-		ecv.h = lay.h;
+		ecv.h = lay.h - term_h;
 
 		// Background. The window buffer is premultiplied, so the color is multiplied by alpha by hand.
 		const a8 = (a.th.opacity * 255.0f32): u8;
@@ -1838,6 +1867,19 @@ export fn main() void = {
 				p.animating = true;
 			};
 		};
+		if (tpanel_poll(&a.term)) {
+			p.animating = true;
+		};
+		tpanel_draw(&a, &full, &a.th, lay, term_h);
+		if (tpanel_busy(&a.term)) {
+			p.animating = true;
+		} else if (a.term.open && a.term.running && !p.animating) {
+			// the shell can print at any time, so look at it often while the panel is open
+			const fast = sdl_get_ticks() < a.term.fast_until;
+			if (p.wake_ms == 0 || p.wake_ms > 33 || fast) {
+				p.wake_ms = if (fast) 4 else 33;
+			};
+		};
 		ui_busy = ui_draw(&a.u, &full, &a.th, a.v.mascot, a.v.mascot_aspect, idle);
 		// After drawing: the hit list of this frame is complete only now.
 		let ck = ui_cursor_kind(&a.u);
@@ -1856,6 +1898,7 @@ export fn main() void = {
 	};
 	session::recent_finish(&a.recent);
 	greet_finish(&a.greet);
+	tpanel_finish(&a.term);
 	edit_close(&a, true);
 	free(shown_path);
 	gview_finish(&a.gv);
