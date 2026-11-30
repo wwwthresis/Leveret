@@ -112,14 +112,17 @@ const font_candidates: [_]str = [
 	"/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
 ];
 
-// Default font: LEVERET_FONT, then the first one found from the list.
-fn find_font() (str | void) = {
+// Default font: LEVERET_FONT, the config file's font, then the first one found from the list.
+fn find_font(configured: str) (str | void) = {
 	match (os::getenv("LEVERET_FONT")) {
 	case let f: str =>
 		if (len(f) > 0 && os::exists(f)) {
 			return f;
 		};
 	case void => void;
+	};
+	if (len(configured) > 0 && os::exists(configured)) {
+		return configured;
 	};
 	for (let i = 0z; i < len(font_candidates); i += 1) {
 		if (os::exists(font_candidates[i])) {

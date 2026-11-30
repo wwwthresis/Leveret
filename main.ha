@@ -1,4 +1,5 @@
 use buffer;
+use config;
 use editor;
 use fmt;
 use fs;
@@ -112,7 +113,8 @@ fn open_font(path: str, pt: f32) nullable *opaque = {
 	return ttf_open_font(&p[0]: *const c::char, pt);
 };
 
-def FONT_PT: f32 = 22.0;
+// Editor text size; the config file can change it.
+let font_pt: f32 = 22.0;
 def GRAPH_PT: f32 = 15.0;
 def ZOOM_STEP: f32 = 2.0;
 def ZOOM_MIN: f32 = 10.0;
@@ -157,6 +159,8 @@ type app = struct {
 	// Editor text font (zoomable); the interface keeps `font`.
 	efont: *opaque,
 	ed_pt: f32,
+	// Indent unit from the config file ("" = language default).
+	cfg_indent: str,
 	fontpath: str,
 	scale: f32,
 	running: bool,
@@ -221,7 +225,7 @@ fn zoom_to(a: *app, pt: f32) void = {
 		a.v.scroll_x *= k;
 		a.v.target_x *= k;
 		view_invalidate(&a.v);
-		const msg = fmt::asprintf("Text size {}%", ((p / FONT_PT * 100.0f32 + 0.5f32): int))!;
+		const msg = fmt::asprintf("Text size {}%", ((p / font_pt * 100.0f32 + 0.5f32): int))!;
 		defer free(msg);
 		say(a, msg);
 	case null =>
@@ -1019,6 +1023,9 @@ fn indent_unit(a: *app) str = {
 	if (len(found) > 0) {
 		return found;
 	};
+	if (len(a.cfg_indent) > 0) {
+		return a.cfg_indent;
+	};
 	return syntax::indent_unit(tlang(a));
 };
 
@@ -1153,7 +1160,7 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 	} else if (ctrl && (k.key == SDLK_MINUS || k.key == SDLK_KP_MINUS)) {
 		zoom_by(a, -ZOOM_STEP);
 	} else if (ctrl && (k.key == SDLK_0 || k.key == SDLK_KP_0)) {
-		zoom_to(a, FONT_PT);
+		zoom_to(a, font_pt);
 	} else if (ctrl && is_letter(k.key, SDLK_H)) {
 		open_replace(a);
 	} else if (ctrl && k.key == SDLK_SLASH) {
@@ -1220,10 +1227,21 @@ fn column_of(ed: *editor::editor) size = {
 export fn main() void = {
 	// leveret [file or folder] - the font is found automatically (LEVERET_FONT or typical paths).
 	// The old form leveret font.ttf [file] also works.
+	let cfg = config::load();
+	defer config::finish(&cfg);
+	for (let i = 0z; i < len(cfg.problems); i += 1) {
+		fmt::errorln(cfg.problems[i])!;
+	};
+	if (cfg.font_size > 0.0f32) {
+		font_pt = cfg.font_size;
+	};
+	if (cfg.tab_width > 0) {
+		tab_width = cfg.tab_width;
+	};
 	let arg = "";
 	let fontpath = "";
 	let have_font = false;
-	match (find_font()) {
+	match (find_font(cfg.font)) {
 	case let f: str =>
 		fontpath = f;
 		have_font = true;
@@ -1269,6 +1287,9 @@ export fn main() void = {
 
 	let th = theme::new();
 	defer theme::finish(&th);
+	if (cfg.opacity >= 0 && os::getenv("LEVERET_OPACITY") is void) {
+		th.opacity = (cfg.opacity: f32) / 100.0f32;
+	};
 	theme::poll(&th);
 
 	const hint_k = cstr("SDL_APP_ID");
@@ -1307,13 +1328,13 @@ export fn main() void = {
 	if (scale < 0.5f32) {
 		scale = 1.0f32;
 	};
-	const efont = match (open_font(fontpath, FONT_PT * scale)) {
+	const efont = match (open_font(fontpath, font_pt * scale)) {
 	case let f: *opaque =>
 		yield f;
 	case null =>
 		fmt::fatal("could not open the font");
 	};
-	const font = match (open_font(fontpath, FONT_PT * scale)) {
+	const font = match (open_font(fontpath, font_pt * scale)) {
 	case let f: *opaque =>
 		yield f;
 	case null =>
@@ -1343,7 +1364,8 @@ export fn main() void = {
 		ren = ren,
 		font = font,
 		efont = efont,
-		ed_pt = FONT_PT,
+		ed_pt = font_pt,
+		cfg_indent = cfg.indent,
 		fontpath = fontpath,
 		scale = scale,
 		running = true,
@@ -1507,7 +1529,7 @@ export fn main() void = {
 			};
 			const ns = sdl_get_window_display_scale(win);
 			if (ns >= 0.5f32 && ns != a.scale) {
-				match (open_font(a.fontpath, FONT_PT * ns)) {
+				match (open_font(a.fontpath, font_pt * ns)) {
 				case let nf: *opaque =>
 					ttf_close_font(a.font);
 					a.font = nf;
