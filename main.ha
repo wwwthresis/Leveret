@@ -366,6 +366,20 @@ fn load_document(a: *app, path: str) bool = {
 	};
 };
 
+// A folder dropped on the window becomes the project, a file opens in a tab.
+fn drop_path(a: *app, path: str) void = {
+	match (os::stat(path)) {
+	case let st: fs::filestat =>
+		if (fs::isdir(st.mode)) {
+			open_project(a, path);
+		} else {
+			load_document(a, path);
+		};
+	case fs::error =>
+		say(a, "Could not open the dropped item");
+	};
+};
+
 fn open_project(a: *app, dir: str) void = {
 	set_str(&a.root, dir);
 	ui_set_project(&a.u, a.root);
@@ -1511,6 +1525,9 @@ export fn main() void = {
 				} else if (!a.u.about && (!a.gv.active || a.gv.editing)) {
 					type_text(&a, t.text);
 				};
+			case let d: drop_event =>
+				defer free(d.path);
+				drop_path(&a, d.path);
 			case let k: key_event =>
 				handle_key(&a, k, page);
 			};

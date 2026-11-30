@@ -1,5 +1,6 @@
 // Platform layer: hand-written SDL3 and SDL3_ttf bindings + event decoder.
 
+use strings;
 use types::c;
 
 // ---- constants ----
@@ -20,6 +21,7 @@ def SDL_EVENT_MOUSE_MOTION: u32 = 0x400;
 def SDL_EVENT_MOUSE_DOWN: u32 = 0x401;
 def SDL_EVENT_MOUSE_UP: u32 = 0x402;
 def SDL_EVENT_MOUSE_WHEEL: u32 = 0x403;
+def SDL_EVENT_DROP_FILE: u32 = 0x1000;
 
 // SDL3 keys: ordinary ones are Unicode, special ones are scancode | (1 << 30).
 def SDLK_BACKSPACE: u32 = 0x08;
@@ -169,7 +171,10 @@ type wheel_event = struct { dx: f32, dy: f32 };
 // release.
 type mouse_event = struct { kind: u8, button: u8, clicks: u8, x: f32, y: f32 };
 
-type event = (signal | text_event | key_event | wheel_event | mouse_event);
+// A file or folder dropped on the window (the path is allocated, free it).
+type drop_event = struct { path: str };
+
+type event = (signal | text_event | key_event | wheel_event | mouse_event | drop_event);
 
 // Buffer for a raw SDL_Event (in SDL3 this is a 128-byte union).
 type queue = struct { raw: [16]u64 };
@@ -224,6 +229,23 @@ fn decode_event(q: *queue) event = {
 			clicks = clicks,
 			x = f32_from_bits(x),
 			y = f32_from_bits(y),
+		};
+	};
+	if (kind == SDL_EVENT_DROP_FILE) {
+		// the path pointer is only valid until the next poll, so copy it now
+		const p = q.raw[5]: uintptr: *[*]u8;
+		if (p == null: *[*]u8) {
+			return signal::OTHER;
+		};
+		let n = 0z;
+		for (p[n] != 0) {
+			n += 1;
+		};
+		match (strings::fromutf8(p[0..n])) {
+		case let s: str =>
+			return drop_event { path = strings::dup(s)! };
+		case =>
+			return signal::OTHER;
 		};
 	};
 	return signal::OTHER;
