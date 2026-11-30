@@ -13,7 +13,8 @@ def MARGIN_X: f32 = 40.0;
 def MARGIN_Y: f32 = 40.0;
 def CARET_W: f32 = 2.0;
 // When displayed, a tab is replaced with this many spaces.
-def TAB_WIDTH: size = 4;
+// Columns per tab stop; the config file can change it.
+let tab_width: size = 4;
 
 // Animation speeds (1/s) and durations (s).
 def SCROLL_RATE: f32 = 16.0;
@@ -303,20 +304,27 @@ fn fit_rows(v: *view, n: size) void = {
 
 // ---- text ----
 
-// Prepares text for display: tab -> spaces, a trailing '\r' (CRLF) is dropped.
+// Prepares text for display: tabs jump to the next tab stop, a trailing '\r' (CRLF) is dropped.
 fn fill_scratch(v: *view, src: []u8) void = {
 	delete(v.scratch[..]);
 	let n = len(src);
 	if (n > 0 && src[n - 1] == 13) {
 		n -= 1;
 	};
+	let col = 0z;
 	for (let i = 0z; i < n; i += 1) {
 		if (src[i] == 9) {
-			for (let k = 0z; k < TAB_WIDTH; k += 1) {
+			const stop = tab_width - col % tab_width;
+			for (let k = 0z; k < stop; k += 1) {
 				append(v.scratch, 32u8)!;
 			};
+			col += stop;
 		} else {
 			append(v.scratch, src[i])!;
+			// continuation bytes don't start a new column
+			if (src[i] & 0xc0 != 0x80) {
+				col += 1;
+			};
 		};
 	};
 };
