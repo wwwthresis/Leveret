@@ -65,6 +65,31 @@ Press **Ctrl+Shift+G** (or the **Graph** button) to turn the project into a map.
 <img src="docs/screenshots/graph-edit.jpg" alt="Editing a function inside a graph node" width="820">
 </div>
 
+### Terminal
+`Ctrl+\`` (or the **Terminal** button) slides up a real shell on a pseudo-terminal. It runs your `$SHELL`
+as an interactive shell, so your rc files apply and `fastfetch`, prompts and aliases look like they do
+in your own terminal. 256 colors and truecolor, scrollback (wheel or `Shift+PgUp/PgDn`), selection with
+`Ctrl+Shift+C` / `Ctrl+Shift+V`, bracketed paste, alternate screen (vim, htop work). Drag the top edge to
+resize. Prefer your own emulator? **Project > Open in external terminal** starts `$TERMINAL`, or the
+first of kitty, foot, alacritty, wezterm, ghostty, gnome-terminal, konsole and friends found on `PATH`.
+
+### Language servers
+Leveret speaks LSP to whatever server is installed; nothing is bundled.
+
+- Diagnostics: wavy underlines, a dot in the gutter, error and warning counts in the status bar.
+- Hover: rest the pointer on a symbol for its type and docs, or on a squiggle for the message.
+- Completion: `Ctrl+Space`, and automatically after `.` and `::`. `Up`/`Down`, `Enter` or `Tab` to accept.
+- Go to definition: `F12` or `Ctrl+click`.
+
+Servers are looked up on `PATH`: rust-analyzer, pyright-langserver (or pylsp), gopls, clangd,
+typescript-language-server, lua-language-server, zls. Override or disable one in the config:
+
+```ini
+lsp = on
+lsp.python = pylsp
+lsp.c = off
+```
+
 ### Desktop integration
 - Colors follow the [Caelestia](https://github.com/caelestia-dots) scheme live, with built-in dark and light fallbacks.
 - Adjustable window opacity, made for compositors with blur such as Hyprland.
@@ -102,6 +127,7 @@ indent = auto        # auto, tab, or a number of spaces; used when the file show
 opacity = 92
 restore_session = true
 theme = auto         # auto (Hearth in winter), hearth, default
+lsp = on             # language servers; lsp.<language> = command overrides one
 ```
 
 The indent style of an opened file wins over `indent`; without a clear style, Hare, Go and C
@@ -159,6 +185,7 @@ editor/, buffer/          text editing core
 syntax/                   table-driven lexer
 search/, paths/, tree/    find, path helpers, project tree
 config/, session/         config file, saved session, recent files, backups
+term/, json/, lsp/        pty and terminal emulator, JSON, language server client
 theme/, anim/             colors and animation
 packaging/, tools/        desktop files, icon generator
 ```
@@ -166,7 +193,8 @@ packaging/, tools/        desktop files, icon generator
 The editing core and the graph model do not depend on SDL, so they can be tested on their own:
 
 ```sh
-hare test ./buffer ./editor ./graph ./syntax ./search ./config ./session
+hare test ./buffer ./editor ./graph ./syntax ./search ./config ./session ./json ./lsp
+hare test -lc ./term   # needs libc for the pty
 ```
 
 ## Roadmap
@@ -174,8 +202,8 @@ hare test ./buffer ./editor ./graph ./syntax ./search ./config ./session
 - [ ] Fuzzy file open (`Ctrl+P`) and a command palette
 - [ ] Project-wide search and replace
 - [ ] Build and run panel with clickable errors
-- [ ] Language server support
-- [ ] Git status and an integrated terminal
+- [ ] LSP: rename, references, code actions, signature help
+- [ ] Git status
 
 Ideas and pull requests are welcome.
 
