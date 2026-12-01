@@ -144,7 +144,8 @@ export fn language_id(path: str) str = {
 	case let i: size => yield i;
 	case => return "";
 	};
-	let ext = strings::sub(path, dot + 1, strings::end);
+	// rindex gives a byte offset, strings::sub counts runes
+	let ext = strings::fromutf8_unsafe(strings::toutf8(path)[dot + 1..]);
 	switch (ext) {
 	case "rs" => return "rust";
 	case "py", "pyi" => return "python";
@@ -296,7 +297,7 @@ export fn start(argv: []str, root: str, lang: str) (client | error) = {
 };
 
 fn basename(p: str) str = match (strings::rindex(p, '/')) {
-case let i: size => yield strings::sub(p, i + 1, strings::end);
+case let i: size => yield strings::fromutf8_unsafe(strings::toutf8(p)[i + 1..]);
 case => yield p;
 };
 
@@ -907,4 +908,10 @@ export fn take_events(c: *client) []event = {
 	};
 	assert(items > 10);
 	assert(jumped);
+};
+
+@test fn non_ascii_paths() void = {
+	assert(language_id("/home/u/Загрузки/Leveret/main.rs") == "rust");
+	assert(language_id("/home/u/Загрузки/Leveret/README") == "");
+	assert(basename("/home/u/Загрузки/Leveret") == "Leveret");
 };
