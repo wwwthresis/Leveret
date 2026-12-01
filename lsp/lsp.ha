@@ -1,6 +1,7 @@
 use ascii;
 use bytes;
 use fmt;
+use fs;
 use io;
 use json;
 use os;
@@ -9,6 +10,29 @@ use rt;
 use strconv;
 use strings;
 use unix;
+
+// LEVERET_LSP_LOG=/path/file records every message, for debugging servers.
+let logfile: (io::file | void) = void;
+let log_checked = false;
+
+fn trace(dir: str, body: str) void = {
+	if (!log_checked) {
+		log_checked = true;
+		match (os::getenv("LEVERET_LSP_LOG")) {
+		case let p: str =>
+			match (os::create(p, 0o644, fs::flag::WRONLY | fs::flag::APPEND)) {
+			case let f: io::file => logfile = f;
+			case => void;
+			};
+		case void => void;
+		};
+	};
+	match (logfile) {
+	case let f: io::file =>
+		match (fmt::fprintfln(f, "{} {}", dir, body)) { case => void; };
+	case void => void;
+	};
+};
 
 export type error = !str;
 
@@ -372,6 +396,7 @@ export fn stop(c: *client) void = {
 fn send(c: *client, body: str) void = {
 	defer free(body);
 	if (c.dead) return;
+	trace("->", body);
 	let hdr = fmt::asprintf("Content-Length: {}\r\n\r\n", len(body))!;
 	defer free(hdr);
 	append(c.outbuf, strings::toutf8(hdr)...)!;
@@ -541,6 +566,7 @@ fn parse_one(c: *client) bool = {
 	if (len(c.inbuf) < body_at + n) return false;
 	match (strings::fromutf8(c.inbuf[body_at..body_at + n])) {
 	case let s: str =>
+		trace("<-", s);
 		match (json::decode(s)) {
 		case let v: json::value =>
 			handle(c, v);
