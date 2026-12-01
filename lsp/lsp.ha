@@ -274,7 +274,20 @@ export fn start(argv: []str, root: str, lang: str) (client | error) = {
 	};
 	exec::addfile(&cmd, os::stdin_file, sin_r)!;
 	exec::addfile(&cmd, os::stdout_file, sout_w)!;
-	exec::addfile(&cmd, os::stderr_file, exec::nullfd)!;
+	// with a log requested, keep the server's stderr next to it
+	match (os::getenv("LEVERET_LSP_LOG")) {
+	case let p: str =>
+		const ep = fmt::asprintf("{}.stderr", p)!;
+		defer free(ep);
+		match (os::create(ep, 0o644, fs::flag::WRONLY | fs::flag::APPEND)) {
+		case let f: io::file =>
+			exec::addfile(&cmd, os::stderr_file, f)!;
+		case =>
+			exec::addfile(&cmd, os::stderr_file, exec::nullfd)!;
+		};
+	case void =>
+		exec::addfile(&cmd, os::stderr_file, exec::nullfd)!;
+	};
 	if (len(root) > 0) exec::chdir(&cmd, root);
 	let proc = match (exec::start(&cmd)) {
 	case let p: exec::process => yield p;
