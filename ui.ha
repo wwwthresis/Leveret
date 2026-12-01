@@ -129,6 +129,12 @@ type ui = struct {
 	dt: f32,
 	busy: bool,
 
+	// Language server status for the status bar: name, state (0 none, 1 starting, 2 ready), counts.
+	lsp_name: str,
+	lsp_state: u8,
+	lsp_err: size,
+	lsp_warn: size,
+
 	// Mouse in buffer pixels.
 	mx: f32,
 	my: f32,
@@ -210,6 +216,10 @@ fn ui_new() ui = {
 		hover = [0.0...],
 		dt = 0.016,
 		busy = false,
+		lsp_name = "",
+		lsp_state = 0,
+		lsp_err = 0,
+		lsp_warn = 0,
 		mx = -1.0,
 		my = -1.0,
 		sb_open = true,
@@ -853,7 +863,22 @@ fn draw_status(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	add_hit(u, action::GOTO_LINE, 0, x - 6.0f32 * s, y, pw + 12.0f32 * s, h);
 	x += pw + 18.0f32 * s;
 	x += draw_text(u, cv, "UTF-8", x, ty, dim, 1.0f32) + 14.0f32 * s;
-	draw_text(u, cv, if (u.crlf) "CRLF" else "LF", x, ty, dim, 1.0f32);
+	x += draw_text(u, cv, if (u.crlf) "CRLF" else "LF", x, ty, dim, 1.0f32) + 18.0f32 * s;
+	if (u.lsp_state != 0) {
+		const lbl = if (u.lsp_state == 1) fmt::asprintf("{}…", u.lsp_name)! else strings::dup(u.lsp_name)!;
+		defer free(lbl);
+		x += draw_text(u, cv, lbl, x, ty, if (u.lsp_state == 1) dim else th.accent, 1.0f32) + 14.0f32 * s;
+		if (u.lsp_err > 0) {
+			const t = fmt::asprintf("{} {}", u.lsp_err, if (u.lsp_err == 1) "error" else "errors")!;
+			defer free(t);
+			x += draw_text(u, cv, t, x, ty, theme::rgb { r = 0xe0, g = 0x6c, b = 0x75 }, 1.0f32) + 12.0f32 * s;
+		};
+		if (u.lsp_warn > 0) {
+			const t = fmt::asprintf("{} {}", u.lsp_warn, if (u.lsp_warn == 1) "warning" else "warnings")!;
+			defer free(t);
+			draw_text(u, cv, t, x, ty, theme::rgb { r = 0xe5, g = 0xc0, b = 0x7b }, 1.0f32);
+		};
+	};
 
 	let name = name_of_file(u.file_path);
 	const tag = u.lang_name;

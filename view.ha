@@ -77,7 +77,23 @@ type pace = struct {
 	wake_ms: u32,
 };
 
+// A diagnostic range in buffer bytes (the language server's, mapped by lspui).
+type mark = struct {
+	from: size,
+	to: size,
+	// 1 error, 2 warning, 3 info, 4 hint
+	sev: u8,
+};
+
+fn sev_color(sev: u8) theme::rgb = switch (sev) {
+case 1 => yield theme::rgb { r = 0xe0, g = 0x6c, b = 0x75 };
+case 2 => yield theme::rgb { r = 0xe5, g = 0xc0, b = 0x7b };
+case 3 => yield theme::rgb { r = 0x61, g = 0xaf, b = 0xef };
+case => yield theme::rgb { r = 0x9a, g = 0xa5, b = 0xb1 };
+};
+
 type view = struct {
+	marks: []mark,
 	// Ring of line caches: line n lives in rows[n % len(rows)].
 	rows: []row_cache,
 	// Working buffers, so memory is not allocated on every frame.
@@ -155,6 +171,7 @@ fn view_new() view = {
 		append(alpha, 1.0f32)!;
 	};
 	return view {
+		marks = [],
 		rows = [],
 		raw = [],
 		scratch = [],
@@ -245,6 +262,7 @@ fn view_invalidate(v: *view) void = {
 
 // Frees textures and memory.
 fn view_finish(v: *view) void = {
+	free(v.marks);
 	drop_digits(v);
 	for (let i = 0z; i < len(v.rows); i += 1) {
 		drop_texture(&v.rows[i]);
@@ -1106,6 +1124,34 @@ fn view_frame(
 		};
 
 		draw_row(v, ren, th, &v.rows[slot], line, rx, ry, blur_k, v.blur_dy);
+
+		for (let m .. v.marks) {
+			if (m.to < ls || m.from > le || (m.to == m.from && m.from > le)) {
+				continue;
+			};
+			const from = if (m.from > ls) m.from else ls;
+			let to = if (m.to < le) m.to else le;
+			if (to <= from) {
+				// empty range: underline the character it points at
+				to = if (from < le) buffer::next_char(b, from) else from;
+			};
+			const x0 = prefix_width(v, font, b, ls, from);
+			let x1 = prefix_width(v, font, b, ls, to);
+			if (x1 - x0 < space_w) {
+				x1 = x0 + space_w;
+			};
+			const col = sev_color(m.sev);
+			sdl_set_render_draw_color(ren, col.r, col.g, col.b, 230);
+			const step = 2.0f32 * cv.scale;
+			const base = ry + lh - 3.0f32 * cv.scale;
+			let i = 0z;
+			for (let x = x0; x < x1; x += step) {
+				const dy = if (i % 2 == 0) 0.0f32 else 1.5f32 * cv.scale;
+				const seg = frect { x = rx + x, y = base + dy, w = step, h = 1.6f32 * cv.scale };
+				sdl_render_fill_rect(ren, &seg);
+				i += 1;
+			};
+		};
 	};
 
 	// Cursor: glow in two layers and a bright core.
@@ -1130,6 +1176,21 @@ fn view_frame(
 		let ry = my + (line: f32) * lh - v.scroll_y;
 		if (v.fx_vshift != 0.0f32 && line >= v.fx_vline) {
 			ry += v.fx_vshift;
+		};
+		const gls = buffer::line_start(b, line);
+		const gle = buffer::line_end(b, line);
+		let gsev: u8 = 9;
+		for (let m .. v.marks) {
+			if (m.from <= gle && (m.to >= gls) && m.sev < gsev) {
+				gsev = m.sev;
+			};
+		};
+		if (gsev != 9) {
+			const gc = sev_color(gsev);
+			const d = 5.0f32 * cv.scale;
+			const dot = frect { x = cv.ox + 5.0f32 * cv.scale, y = ry + (lh - d) / 2.0f32, w = d, h = d };
+			sdl_set_render_draw_color(ren, gc.r, gc.g, gc.b, 255);
+			sdl_render_fill_rect(ren, &dot);
 		};
 		if (line == cur_line) {
 			draw_number(v, ren, line + 1, cv.ox + gw - 14.0f32 * cv.scale, ry, lh, th.accent, 255);

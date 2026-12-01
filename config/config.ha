@@ -20,9 +20,15 @@ export type config = struct {
 	restore_session: bool,
 	// "auto" (Hearth in winter), "default" (follow the system scheme) or "hearth".
 	theme: str,
+	// Language servers on or off.
+	lsp: bool,
+	// `lsp.<language> = command` overrides; an empty command switches that language off.
+	servers: []server,
 	// Lines that couldn't be understood, for the caller to report.
 	problems: []str,
 };
+
+export type server = struct { lang: str, cmd: str };
 
 const SPACES: [_]str = ["", " ", "  ", "   ", "    ", "     ", "      ", "       ", "        "];
 
@@ -34,11 +40,18 @@ export fn new() config = config {
 	opacity = -1,
 	restore_session = true,
 	theme = "auto",
+	lsp = true,
+	servers = [],
 	problems = [],
 };
 
 export fn finish(c: *config) void = {
 	free(c.font);
+	for (let sv .. c.servers) {
+		free(sv.lang);
+		free(sv.cmd);
+	};
+	free(c.servers);
 	for (let i = 0z; i < len(c.problems); i += 1) {
 		free(c.problems[i]);
 	};
@@ -128,7 +141,25 @@ fn problem(c: *config, n: size, msg: str) void = {
 };
 
 fn set(c: *config, key: str, val: str) bool = {
+	if (strings::hasprefix(key, "lsp.")) {
+		const lang = strings::sub(key, 4, strings::end);
+		if (len(lang) == 0) {
+			return false;
+		};
+		const cmd = if (val == "off" || val == "none") "" else val;
+		append(c.servers, server { lang = strings::dup(lang)!, cmd = strings::dup(cmd)! })!;
+		return true;
+	};
 	switch (key) {
+	case "lsp" =>
+		switch (val) {
+		case "true", "yes", "on" =>
+			c.lsp = true;
+		case "false", "no", "off" =>
+			c.lsp = false;
+		case =>
+			return false;
+		};
 	case "font" =>
 		free(c.font);
 		c.font = strings::dup(val)!;
@@ -229,4 +260,15 @@ fn set(c: *config, key: str, val: str) bool = {
 	assert(c.indent == "   ");
 	assert(len(c.problems) == 3);
 	assert(c.problems[1] == "config line 2: expected key = value");
+};
+
+@test fn lsp_keys() void = {
+	let c = new();
+	defer finish(&c);
+	parse(&c, "lsp = off\nlsp.python = pylsp --verbose\nlsp.c = off\nlsp. = x");
+	assert(!c.lsp);
+	assert(len(c.servers) == 2);
+	assert(c.servers[0].lang == "python" && c.servers[0].cmd == "pylsp --verbose");
+	assert(c.servers[1].cmd == "");
+	assert(len(c.problems) == 1);
 };

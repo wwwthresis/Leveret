@@ -12,6 +12,8 @@ use unix;
 
 export type error = !str;
 
+export fn strerror(e: error) str = e: str;
+
 export type diag = struct {
 	line: uint,
 	col: uint,
@@ -30,6 +32,8 @@ export type item = struct {
 	label: str,
 	text: str,
 	detail: str,
+	// server's ordering key
+	sort: str,
 	kind: u8,
 };
 
@@ -334,6 +338,7 @@ export fn finish_event(e: event) void = {
 			free(i.label);
 			free(i.text);
 			free(i.detail);
+			free(i.sort);
 		};
 		free(c.items);
 	case nothing => void;
@@ -724,11 +729,25 @@ fn answer(c: *client, p: pending, result: json::value) void = {
 				case let d: str => yield strings::dup(d)!;
 				case => yield strings::dup("")!;
 				},
+				sort = match (json::as_str(json::get(x, "sortText"))) {
+				case let t: str => yield strings::dup(t)!;
+				case => yield strings::dup(label)!;
+				},
 				kind = match (json::as_int(json::get(x, "kind"))) {
 				case let n: i64 => yield n: u8;
 				case => yield 0;
 				},
 			})!;
+		};
+		// insertion sort: at most 200 items
+		for (let i = 1z; i < len(out); i += 1) {
+			let j = i;
+			for (j > 0 && strings::compare(out[j - 1].sort, out[j].sort) > 0) {
+				const t = out[j - 1];
+				out[j - 1] = out[j];
+				out[j] = t;
+				j -= 1;
+			};
 		};
 		append(c.events, completion { token = p.token, items = out })!;
 	case kind::SHUTDOWN => void;
@@ -846,4 +865,46 @@ export fn take_events(c: *client) []event = {
 		rt::nanosleep(&rt::timespec { tv_sec = 0, tv_nsec = 100000000 }, null)!;
 	};
 	assert(got);
+};
+
+@test fn completes_and_jumps_with_a_real_server() void = {
+	let argv = match (find_server("python", "")) {
+	case let a: []str => yield a;
+	case => return;
+	};
+	defer { for (let s .. argv) free(s); free(argv); };
+	let c = match (start(argv, "/tmp", "python")) {
+	case let c: client => yield c;
+	case => abort("start failed");
+	};
+	defer finish(&c);
+	defer stop(&c);
+	open(&c, "/tmp/lsp_probe2.py", strings::toutf8("import os\nos.\nos.getcwd()\n"));
+	let asked = false;
+	let items = 0z;
+	let jumped = false;
+	for (let i = 0; i < 400 && !c.dead; i += 1) {
+		poll(&c);
+		if (c.ready && !asked) {
+			completion_at(&c, "/tmp/lsp_probe2.py", 1, 3, 1);
+			definition_at(&c, "/tmp/lsp_probe2.py", 2, 5, 2);
+			asked = true;
+		};
+		let ev = take_events(&c);
+		for (let e .. ev) {
+			match (e) {
+			case let cp: completion =>
+				items = len(cp.items);
+			case let l: location =>
+				jumped = strings::hasprefix(l.path, "/") && l.token == 2;
+			case => void;
+			};
+			finish_event(e);
+		};
+		free(ev);
+		if (items > 0 && jumped) break;
+		rt::nanosleep(&rt::timespec { tv_sec = 0, tv_nsec = 100000000 }, null)!;
+	};
+	assert(items > 10);
+	assert(jumped);
 };

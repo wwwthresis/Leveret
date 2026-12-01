@@ -173,6 +173,7 @@ type app = struct {
 	recent: []str,
 	greet: greet,
 	term: tpanel,
+	l: lstate,
 	// editor area height and bottom edge of the last frame, for dragging the panel's top edge
 	term_area_h: f32,
 	term_area_bottom: f32,
@@ -282,6 +283,8 @@ fn switch_tab(a: *app, i: size) void = {
 	};
 	a.close_armed = len(a.docs);
 	a.quit_armed = false;
+	lsp_comp_close(a);
+	lsp_hover_clear(a);
 	view_reset(&a.v);
 	a.u.file_path = cur(a).path;
 	view_set_lang(&a.v, cur(a).path);
@@ -320,6 +323,7 @@ fn close_tab(a: *app, i: size) void = {
 		say(a, "Unsaved changes: close again to discard them");
 		return;
 	};
+	lsp_closed(a, a.docs[i].path);
 	editor::finish(&a.docs[i].ed);
 	if (len(a.docs[i].path) > 0) {
 		session::backup_remove(a.docs[i].path);
@@ -623,6 +627,7 @@ fn do_save(a: *app) void = {
 		d.stale = false;
 		d.overwrite_armed = false;
 		ui_refresh(&a.u);
+		lsp_saved(a, d);
 		say(a, "Saved");
 	} else {
 		say(a, "Could not save the file");
@@ -1145,6 +1150,13 @@ fn editor_click(a: *app, x: f32, y: f32, clicks: u8) void = {
 	a.term.focus = false;
 	a.quit_armed = false;
 	const pos = view_hit(&a.v, &a.ecv, &cur(a).ed, x, y);
+	lsp_comp_close(a);
+	lsp_hover_clear(a);
+	if (clicks == 1 && (sdl_get_mod_state() & KMOD_CTRL) != 0) {
+		editor::set_cursor(&cur(a).ed, pos, false);
+		lsp_definition(a, pos);
+		return;
+	};
 	if (clicks >= 3) {
 		editor::select_line(&cur(a).ed, pos);
 	} else if (clicks == 2) {
@@ -1245,6 +1257,7 @@ fn type_text(a: *app, text: []u8) void = {
 
 fn handle_key(a: *app, k: key_event, page: size) void = {
 	a.last_input = sdl_get_ticks();
+	lsp_hover_clear(a);
 	greet_dismiss(&a.greet);
 	if ((k.mods & KMOD_CTRL) != 0 && k.key == SDLK_GRAVE) {
 		tpanel_toggle(a);
@@ -1314,6 +1327,19 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 	};
 	const ctrl = (k.mods & KMOD_CTRL) != 0;
 	const shift = (k.mods & KMOD_SHIFT) != 0;
+	if (!a.gv.active) {
+		if (lsp_key(a, k)) {
+			return;
+		};
+		if (ctrl && k.key == SDLK_SPACE) {
+			lsp_complete(a);
+			return;
+		};
+		if (k.key == SDLK_F12) {
+			lsp_definition(a, cur(a).ed.cur);
+			return;
+		};
+	};
 	if (ctrl && shift && is_letter(k.key, SDLK_G)) {
 		graph_toggle(a);
 		return;
@@ -1571,6 +1597,7 @@ export fn main() void = {
 		cfg_indent = cfg.indent,
 		recent = session::recent_load(),
 		term = tpanel_new(),
+		l = lsp_new(),
 		term_area_h = 1.0,
 		term_area_bottom = 0.0,
 		greet = greet { font = null, glyphs = [], title_w = 0.0, title_h = 0.0, subtitle = "", scene = mood::scene::MOTES, winter = false, born = 0, gone_at = 0, sticky = false },
@@ -1589,6 +1616,7 @@ export fn main() void = {
 		fs_sig = 0,
 		gv = gview_new(gfont, scale),
 	};
+	lsp_configure(&a.l, &cfg);
 	append(a.docs, new_doc(ed, ""))!;
 	a.close_armed = len(a.docs);
 	view_set_mascot(&a.v, load_mascot(ren));
@@ -1685,6 +1713,7 @@ export fn main() void = {
 					};
 				};
 			case let w: wheel_event =>
+				lsp_hover_clear(&a);
 				if (in_panel(&a.term, a.u.mx, a.u.my)) {
 					tpanel_wheel(&a.term, w.dy);
 				} else if (a.gv.active && a.u.mx > a.u.sb_cur && !ui_modal(&a.u)) {
@@ -1703,6 +1732,12 @@ export fn main() void = {
 				const myp = m.y * ratio;
 				if (m.kind == 0) {
 					ui_mouse_move(&a.u, mxp, myp, a.scale, cw: f32);
+					if (!a.gv.active && !ui_modal(&a.u) && !a.dragging_text && mxp > a.u.sb_cur
+							&& !in_panel(&a.term, mxp, myp) && a.u.menu == action::NONE) {
+						lsp_hover_move(&a, mxp, myp);
+					} else {
+						lsp_hover_clear(&a);
+					};
 					if (a.term.selecting || a.term.resizing) {
 						tpanel_move(&a, mxp, myp, a.term_area_h, a.term_area_bottom);
 					};
@@ -1749,7 +1784,17 @@ export fn main() void = {
 				} else if (a.term.open && a.term.focus) {
 					tpanel_text(&a.term, t.text);
 				} else if (!a.u.about && (!a.gv.active || a.gv.editing)) {
+					lsp_hover_clear(&a);
 					type_text(&a, t.text);
+					if (!a.gv.active && len(t.text) == 1 && !a.l.comp_open) {
+						const ed = &cur(&a).ed;
+						const dot = t.text[0] == '.';
+						const path = t.text[0] == ':' && ed.cur >= 2
+							&& buffer::byte_at(&ed.buf, ed.cur - 2) == ':';
+						if (dot || path) {
+							lsp_complete(&a);
+						};
+					};
 				};
 			case let d: drop_event =>
 				defer free(d.path);
@@ -1830,6 +1875,7 @@ export fn main() void = {
 		a.u.tab_active = a.active;
 		a.u.line = buffer::line_of(&cur(&a).ed.buf, cur(&a).ed.cur) + 1;
 		a.u.col = column_of(&cur(&a).ed);
+		const lsp_wait = lsp_tick(&a);
 
 		sdl_get_current_render_output_size(ren, &cw, &ch);
 		const now_ns = sdl_get_ticks_ns();
@@ -1892,6 +1938,12 @@ export fn main() void = {
 				p.animating = true;
 			};
 		};
+		if (!p.animating && (lsp_wait || len(a.l.clients) > 0)) {
+			const lim: u32 = if (lsp_wait) 50 else 120;
+			if (p.wake_ms == 0 || p.wake_ms > lim) {
+				p.wake_ms = lim;
+			};
+		};
 		if (tpanel_poll(&a.term)) {
 			p.animating = true;
 		};
@@ -1906,6 +1958,7 @@ export fn main() void = {
 			};
 		};
 		ui_busy = ui_draw(&a.u, &full, &a.th, a.v.mascot, a.v.mascot_aspect, idle);
+		lsp_draw(&a, &full, &a.th);
 		// After drawing: the hit list of this frame is complete only now.
 		let ck = ui_cursor_kind(&a.u);
 		if (a.gv.active) {
@@ -1924,6 +1977,7 @@ export fn main() void = {
 	session::recent_finish(&a.recent);
 	greet_finish(&a.greet);
 	tpanel_finish(&a.term);
+	lsp_finish(&a.l);
 	edit_close(&a, true);
 	free(shown_path);
 	gview_finish(&a.gv);
