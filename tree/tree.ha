@@ -104,7 +104,7 @@ fn scan_dir(t: *tree, dir: str, depth: size) void = {
 	let found: []entry = [];
 	defer free(found);
 	for (len(found) < MAX_ENTRIES) {
-		const d = match (fs::next(it)) {
+		let d = match (fs::next(it)) {
 		case let d: fs::dirent =>
 			yield d;
 		case done =>
@@ -117,8 +117,15 @@ fn scan_dir(t: *tree, dir: str, depth: size) void = {
 			continue;
 		};
 		const path = fmt::asprintf("{}/{}", dir, d.name)!;
-		let isdir = fs::isdir(d.ftype);
-		if (fs::islink(d.ftype)) {
+		// not every filesystem fills in the type, dirent_type falls back to stat
+		const kind = match (fs::dirent_type(it, &d)) {
+		case let m: fs::mode =>
+			yield m;
+		case fs::error =>
+			yield fs::mode::UNKNOWN;
+		};
+		let isdir = fs::isdir(kind);
+		if (fs::islink(kind)) {
 			match (os::stat(path)) {
 			case let st: fs::filestat =>
 				isdir = fs::isdir(st.mode);
