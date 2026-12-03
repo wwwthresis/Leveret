@@ -6,7 +6,7 @@ use io;
 use json;
 use os;
 use os::exec;
-use rt;
+use time;
 use strconv;
 use strings;
 use unix;
@@ -338,14 +338,28 @@ case let i: size => yield strings::fromutf8_unsafe(strings::toutf8(p)[i + 1..]);
 case => yield p;
 };
 
+// libc is used directly: rt's syscall wrappers differ between Hare builds.
+@symbol("fcntl") fn fcntl(fd: int, cmd: int, arg: int) int;
+@symbol("read") fn c_read(fd: int, buf: *opaque, n: size) i64;
+@symbol("write") fn c_write(fd: int, buf: *const opaque, n: size) i64;
+@symbol("waitpid") fn waitpid(pid: int, status: *int, options: int) int;
+@symbol("kill") fn kill(pid: int, sig: int) int;
+@symbol("close") fn c_close(fd: int) int;
+@symbol("__errno_location") fn errno_loc() *int;
+
+def F_GETFL: int = 3;
+def F_SETFL: int = 4;
+def O_NONBLOCK: int = 0o4000;
+def EAGAIN: int = 11;
+def EINTR: int = 4;
+def WNOHANG: int = 1;
+def SIGTERM: int = 15;
+
+fn would_block() bool = *errno_loc() == EAGAIN || *errno_loc() == EINTR;
+
 fn nonblock(fd: int) void = {
-	match (rt::fcntl(fd, rt::F_GETFL, void)) {
-	case let fl: int =>
-		match (rt::fcntl(fd, rt::F_SETFL, fl | rt::O_NONBLOCK)) {
-		case => void;
-		};
-	case => void;
-	};
+	const fl = fcntl(fd, F_GETFL, 0);
+	if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 };
 
 export fn finish(c: *client) void = {
@@ -393,12 +407,12 @@ export fn stop(c: *client) void = {
 		flush(c);
 	};
 	if (!c.dead) {
-		match (rt::kill(c.pid, rt::SIGTERM)) { case => void; };
+		kill(c.pid, SIGTERM);
 		let st = 0;
-		match (rt::wait4(c.pid, &st, rt::WNOHANG, null)) { case => void; };
+		waitpid(c.pid, &st, WNOHANG);
 	};
-	match (rt::close(c.in_fd)) { case => void; };
-	match (rt::close(c.out_fd)) { case => void; };
+	c_close(c.in_fd);
+	c_close(c.out_fd);
 	c.dead = true;
 };
 
@@ -418,17 +432,17 @@ fn send(c: *client, body: str) void = {
 
 fn flush(c: *client) void = {
 	for (len(c.outbuf) > 0) {
-		match (rt::write(c.in_fd, c.outbuf: *[*]u8: *const opaque, len(c.outbuf))) {
-		case let n: size =>
-			delete(c.outbuf[..n]);
-		case let e: rt::errno =>
-			if (e != rt::EAGAIN) {
-				c.dead = true;
-				free(c.outbuf);
-				c.outbuf = [];
-			};
-			return;
+		const n = c_write(c.in_fd, c.outbuf: *[*]u8: *const opaque, len(c.outbuf));
+		if (n >= 0) {
+			delete(c.outbuf[..n: size]);
+			continue;
 		};
+		if (!would_block()) {
+			c.dead = true;
+			free(c.outbuf);
+			c.outbuf = [];
+		};
+		return;
 	};
 };
 
@@ -532,17 +546,13 @@ export fn poll(c: *client) void = {
 	flush(c);
 	let buf: [16384]u8 = [0...];
 	for (true) {
-		match (rt::read(c.out_fd, &buf: *[*]u8, len(buf))) {
-		case let n: size =>
-			if (n == 0) {
-				c.dead = true;
-				break;
-			};
-			append(c.inbuf, buf[..n]...)!;
-		case let e: rt::errno =>
-			if (e != rt::EAGAIN) c.dead = true;
-			break;
+		const n = c_read(c.out_fd, &buf: *[*]u8, len(buf));
+		if (n > 0) {
+			append(c.inbuf, buf[..n: size]...)!;
+			continue;
 		};
+		if (n == 0 || !would_block()) c.dead = true;
+		break;
 	};
 	for (parse_one(c)) void;
 };
@@ -902,7 +912,7 @@ export fn take_events(c: *client) []event = {
 		};
 		free(ev);
 		if (got) break;
-		rt::nanosleep(&rt::timespec { tv_sec = 0, tv_nsec = 100000000 }, null)!;
+		time::sleep(100 * time::MILLISECOND);
 	};
 	assert(got);
 };
@@ -943,7 +953,7 @@ export fn take_events(c: *client) []event = {
 		};
 		free(ev);
 		if (items > 0 && jumped) break;
-		rt::nanosleep(&rt::timespec { tv_sec = 0, tv_nsec = 100000000 }, null)!;
+		time::sleep(100 * time::MILLISECOND);
 	};
 	assert(items > 10);
 	assert(jumped);

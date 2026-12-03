@@ -193,8 +193,8 @@ packaging/, tools/        desktop files, icon generator
 The editing core and the graph model do not depend on SDL, so they can be tested on their own:
 
 ```sh
-hare test ./buffer ./editor ./graph ./syntax ./search ./config ./session ./json ./lsp
-hare test -lc ./term   # needs libc for the pty
+hare test ./buffer ./editor ./graph ./syntax ./search ./config ./session ./json ./intel
+hare test -lc ./term ./lsp   # libc for the pty and pipes
 ```
 
 ## Roadmap

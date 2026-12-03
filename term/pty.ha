@@ -1,4 +1,3 @@
-use rt;
 use time;
 use types::c;
 
@@ -14,6 +13,23 @@ type winsize = struct {
 @symbol("chdir") fn chdir(path: *const c::char) int;
 @symbol("setenv") fn setenv(name: *const c::char, value: *const c::char, overwrite: int) int;
 @symbol("_exit") fn _exit(code: int) never;
+@symbol("fcntl") fn fcntl(fd: int, cmd: int, arg: int) int;
+@symbol("read") fn c_read(fd: int, buf: *opaque, n: size) i64;
+@symbol("write") fn c_write(fd: int, buf: *const opaque, n: size) i64;
+@symbol("ioctl") fn ioctl(fd: int, req: u64, arg: *opaque) int;
+@symbol("waitpid") fn waitpid(pid: int, status: *int, options: int) int;
+@symbol("kill") fn kill(pid: int, sig: int) int;
+@symbol("close") fn c_close(fd: int) int;
+@symbol("__errno_location") fn errno_loc() *int;
+
+// libc is used directly: rt's syscall wrappers differ between Hare builds.
+def F_GETFL: int = 3;
+def F_SETFL: int = 4;
+def O_NONBLOCK: int = 0o4000;
+def EAGAIN: int = 11;
+def EINTR: int = 4;
+def WNOHANG: int = 1;
+def SIGHUP: int = 1;
 
 def TIOCSWINSZ: u64 = 0x5414;
 
@@ -63,15 +79,8 @@ export fn spawn(argv: []str, cwd: str, cols: u16, rows: u16) (pty | error) = {
 		_exit(127);
 	};
 	// reads must never stall a frame
-	const fl = match (rt::fcntl(master, rt::F_GETFL, void)) {
-	case let n: int =>
-		yield n;
-	case rt::errno =>
-		yield 0;
-	};
-	match (rt::fcntl(master, rt::F_SETFL, fl | rt::O_NONBLOCK)) {
-	case => void;
-	};
+	const fl = fcntl(master, F_GETFL, 0);
+	fcntl(master, F_SETFL, (if (fl < 0) 0 else fl) | O_NONBLOCK);
 	return pty { fd = master, pid = pid, dead = false };
 };
 
@@ -80,19 +89,16 @@ export fn read(p: *pty, buf: []u8) size = {
 	if (p.dead) {
 		return 0;
 	};
-	match (rt::read(p.fd, buf: *[*]u8, len(buf))) {
-	case let n: size =>
-		if (n == 0) {
-			p.dead = true;
-		};
-		return n;
-	case let e: rt::errno =>
-		// EAGAIN: nothing to read right now; anything else means the child is gone
-		if (e != rt::EAGAIN) {
-			p.dead = true;
-		};
+	const n = c_read(p.fd, buf: *[*]u8, len(buf));
+	if (n > 0) {
+		return n: size;
+	};
+	// EAGAIN: nothing to read right now; anything else means the child is gone
+	if (n < 0 && (*errno_loc() == EAGAIN || *errno_loc() == EINTR)) {
 		return 0;
 	};
+	p.dead = true;
+	return 0;
 };
 
 export fn write(p: *pty, data: []u8) void = {
@@ -101,23 +107,22 @@ export fn write(p: *pty, data: []u8) void = {
 	};
 	let at = 0z;
 	for (at < len(data)) {
-		match (rt::write(p.fd, &data[at]: *const opaque, len(data) - at)) {
-		case let n: size =>
-			at += n;
-		case let e: rt::errno =>
-			// a full pipe is retried, nothing else is worth waiting for
-			if (e != rt::EAGAIN) {
-				return;
-			};
+		const n = c_write(p.fd, &data[at], len(data) - at);
+		if (n >= 0) {
+			at += n: size;
+			continue;
+		};
+		// a full pipe is retried, nothing else is worth waiting for
+		const e = *errno_loc();
+		if (e != EAGAIN && e != EINTR) {
+			return;
 		};
 	};
 };
 
 export fn resize_pty(p: *pty, cols: u16, rows: u16) void = {
 	let ws = winsize { rows = rows, cols = cols, xpixel = 0, ypixel = 0 };
-	match (rt::ioctl(p.fd, TIOCSWINSZ, &ws: *opaque)) {
-	case => void;
-	};
+	ioctl(p.fd, TIOCSWINSZ, &ws);
 };
 
 // True while the child runs; reaps it once it has exited.
@@ -126,33 +131,26 @@ export fn alive(p: *pty) bool = {
 		return false;
 	};
 	let status = 0;
-	match (rt::wait4(p.pid, &status, rt::WNOHANG, null)) {
-	case let r: rt::pid_t =>
-		if (r == p.pid) {
-			p.pid = 0;
-			p.dead = true;
-			return false;
-		};
-		return true;
-	case rt::errno =>
+	const r = waitpid(p.pid, &status, WNOHANG);
+	if (r == p.pid) {
+		p.pid = 0;
 		p.dead = true;
 		return false;
 	};
+	if (r < 0) {
+		p.dead = true;
+		return false;
+	};
+	return true;
 };
 
 export fn close(p: *pty) void = {
 	if (p.pid != 0) {
-		match (rt::kill(p.pid, rt::SIGHUP)) {
-		case => void;
-		};
+		kill(p.pid, SIGHUP);
 		let status = 0;
-		match (rt::wait4(p.pid, &status, rt::WNOHANG, null)) {
-		case => void;
-		};
+		waitpid(p.pid, &status, WNOHANG);
 	};
-	match (rt::close(p.fd)) {
-	case => void;
-	};
+	c_close(p.fd);
 	p.dead = true;
 	p.pid = 0;
 };
