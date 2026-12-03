@@ -2,6 +2,7 @@ use buffer;
 use config;
 use editor;
 use fmt;
+use intel;
 use lsp;
 use strings;
 use theme;
@@ -175,6 +176,23 @@ fn client_of(a: *app, lang: str) (*lclient | void) = {
 	};
 };
 
+// Hare files are served by our own analyzer unless a server is configured for them.
+fn builtin(a: *app) bool = {
+	const l = &a.l;
+	if (!l.on || !strings::hassuffix(cur(a).path, ".ha")) return false;
+	for (let o .. l.overrides) if (o.lang == "hare") return false;
+	return true;
+};
+
+fn intel_root(a: *app) str = {
+	if (len(a.root) > 0) return a.root;
+	const p = cur(a).path;
+	return match (strings::rindex(p, '/')) {
+	case let i: size => yield strings::fromutf8_unsafe(strings::toutf8(p)[..i]);
+	case => yield "";
+	};
+};
+
 fn lsp_for_doc(a: *app) (*lclient | void) = {
 	const d = cur(a);
 	if (len(d.path) == 0) return;
@@ -252,6 +270,10 @@ fn lsp_tick(a: *app) bool = {
 		if (!c.c.ready) waiting = true;
 	case void =>
 		a.u.lsp_state = 0;
+	};
+	if (builtin(a)) {
+		a.u.lsp_name = "hare";
+		a.u.lsp_state = 2;
 	};
 
 	// answers
@@ -429,6 +451,21 @@ fn lsp_hover_ask(a: *app) void = {
 	l.hov_px = l.hov_x;
 	l.hov_py = l.hov_y;
 
+	if (builtin(a)) {
+		const text = buffer::to_bytes(&d.ed.buf);
+		defer free(text);
+		let ictx = intel::new(intel_root(a));
+		defer intel::ctx_finish(&ictx);
+		match (intel::lookup(&ictx, d.path, text, pos)) {
+		case let h: intel::hit =>
+			drop(l.hov_text);
+			l.hov_text = strings::dup(h.text)!;
+			intel::hit_finish(h);
+		case void => void;
+		};
+		return;
+	};
+
 	const c = match (lsp_for_doc(a)) {
 	case let c: *lclient => yield c;
 	case void => return;
@@ -445,6 +482,21 @@ fn lsp_hover_ask(a: *app) void = {
 
 fn lsp_definition(a: *app, pos: size) void = {
 	const l = &a.l;
+	if (builtin(a)) {
+		const d = cur(a);
+		const text = buffer::to_bytes(&d.ed.buf);
+		defer free(text);
+		let ictx = intel::new(intel_root(a));
+		defer intel::ctx_finish(&ictx);
+		match (intel::lookup(&ictx, d.path, text, pos)) {
+		case let h: intel::hit =>
+			defer intel::hit_finish(h);
+			lsp_jump_offset(a, h.path, h.at);
+		case void =>
+			say(a, "No definition found");
+		};
+		return;
+	};
 	const c = match (lsp_for_doc(a)) {
 	case let c: *lclient => yield c;
 	case void =>
@@ -461,6 +513,13 @@ fn lsp_definition(a: *app, pos: size) void = {
 	l.jump_token = l.next_token;
 	l.next_token += 1;
 	lsp::definition_at(&c.c, d.path, ln, col, l.jump_token);
+};
+
+fn lsp_jump_offset(a: *app, path: str, at: size) void = {
+	if (path != cur(a).path) {
+		if (!load_document(a, path)) return;
+	};
+	editor::set_cursor(&cur(a).ed, at, false);
 };
 
 fn lsp_jump(a: *app, path: str, line: uint, col: uint) void = {
@@ -498,6 +557,29 @@ fn word_start(ed: *editor::editor) size = {
 
 fn lsp_complete(a: *app) void = {
 	const l = &a.l;
+	if (builtin(a)) {
+		const d = cur(a);
+		const text = buffer::to_bytes(&d.ed.buf);
+		defer free(text);
+		let ictx = intel::new(intel_root(a));
+		defer intel::ctx_finish(&ictx);
+		const found = intel::complete(&ictx, d.path, text, d.ed.cur);
+		defer intel::items_finish(found);
+		lsp_comp_close(a);
+		l.comp_anchor = word_start(&d.ed);
+		let items: []lsp::item = [];
+		for (let i .. found) {
+			append(items, lsp::item {
+				label = strings::dup(i.label)!,
+				text = strings::dup(i.label)!,
+				detail = strings::dup(i.detail)!,
+				sort = strings::dup(i.label)!,
+				kind = i.kind,
+			})!;
+		};
+		lsp_comp_show(a, items);
+		return;
+	};
 	const c = match (lsp_for_doc(a)) {
 	case let c: *lclient => yield c;
 	case void =>

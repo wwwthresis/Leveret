@@ -82,7 +82,7 @@ Leveret speaks LSP to whatever server is installed; nothing is bundled.
 - Go to definition: `F12` or `Ctrl+click`.
 
 Servers are looked up on `PATH`: rust-analyzer, pyright-langserver (or pylsp), gopls, clangd,
-typescript-language-server, lua-language-server, zls, hare-ls (third-party, early). Override or disable one in the config:
+typescript-language-server, lua-language-server, zls. Hare files get hover, go to definition and completion from a built-in analyzer, no server needed. Override or disable one in the config:
 
 ```ini
 lsp = on

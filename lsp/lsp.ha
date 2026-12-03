@@ -206,7 +206,6 @@ export fn candidates(lang: str) [][]str = {
 		out = add(out, ["vtsls", "--stdio"]);
 	case "lua" => out = add(out, ["lua-language-server"]);
 	case "zig" => out = add(out, ["zls"]);
-	case "hare" => out = add(out, ["hare-ls"]);
 	case "shellscript" => out = add(out, ["bash-language-server", "start"]);
 	case "json" => out = add(out, ["vscode-json-language-server", "--stdio"]);
 	case => void;
