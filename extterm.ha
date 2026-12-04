@@ -45,7 +45,6 @@ fn open_external_terminal(dir: str) (str | void) = {
 	case =>
 		return;
 	};
-	defer exec::finish(&cmd);
 	exec::chdir(&cmd, dir);
 	match (exec::nullstd(&cmd)) {
 	case => void;
