@@ -166,3 +166,10 @@ fn fixture() void = {
 	os::mkdirs("/tmp/leveret-git-none", 0o755)!;
 	assert(open("/tmp/leveret-git-none") is void);
 };
+
+@test fn blames_nothing() void = {
+	fixture();
+	let b = blame_of(&(open(DIR) as repo), "a.txt", []) as blame;
+	defer blame_finish(&b);
+	assert(len(b.lines) == 0);
+};

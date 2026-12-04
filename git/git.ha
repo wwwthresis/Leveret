@@ -579,7 +579,8 @@ export fn blame_of(r: *repo, p: str, text: []u8) (blame | void) = {
 	free(tl);
 	let b = blame {
 		commits = [],
-		lines = alloc([0u32...], total)!,
+		// alloc([x...], 0) aborts in Hare
+		lines = if (total == 0) [] else alloc([0u32...], total)!,
 	};
 	const ls = split_lines(res.out);
 	defer free(ls);

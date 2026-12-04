@@ -235,7 +235,8 @@ fn gdoc_diff(gd: *gdoc, text: []u8) void = {
 	free(gd.hunks);
 	free(gd.staged);
 	gd.hunks = git::diff(gd.base, text);
-	gd.staged = alloc([false...], len(gd.hunks))!;
+	// alloc([x...], 0) aborts in Hare
+	gd.staged = if (len(gd.hunks) == 0) [] else alloc([false...], len(gd.hunks))!;
 	// a block whose lines match the index is staged already
 	if (!bytes::equal(gd.base, gd.index)) {
 		const ih = git::diff(gd.index, text);
