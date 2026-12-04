@@ -85,6 +85,23 @@ type mark = struct {
 	sev: u8,
 };
 
+// A changed block against git's HEAD, in buffer lines (gitui fills these in).
+type vchange = struct {
+	first: size,
+	// 0 for a deletion: the mark then sits on the top edge of `first`
+	count: size,
+	// 0 added, 1 modified, 2 deleted
+	kind: u8,
+	// the block is already in the index
+	staged: bool,
+};
+
+fn change_color(kind: u8) theme::rgb = switch (kind) {
+case 0 => yield theme::rgb { r = 0x7f, g = 0xc8, b = 0x8f };
+case 1 => yield theme::rgb { r = 0xe5, g = 0xc0, b = 0x7b };
+case => yield theme::rgb { r = 0xe0, g = 0x6c, b = 0x75 };
+};
+
 fn sev_color(sev: u8) theme::rgb = switch (sev) {
 case 1 => yield theme::rgb { r = 0xe0, g = 0x6c, b = 0x75 };
 case 2 => yield theme::rgb { r = 0xe5, g = 0xc0, b = 0x7b };
@@ -94,6 +111,7 @@ case => yield theme::rgb { r = 0x9a, g = 0xa5, b = 0xb1 };
 
 type view = struct {
 	marks: []mark,
+	changes: []vchange,
 	// Ring of line caches: line n lives in rows[n % len(rows)].
 	rows: []row_cache,
 	// Working buffers, so memory is not allocated on every frame.
@@ -172,6 +190,7 @@ fn view_new() view = {
 	};
 	return view {
 		marks = [],
+		changes = [],
 		rows = [],
 		raw = [],
 		scratch = [],
@@ -263,6 +282,7 @@ fn view_invalidate(v: *view) void = {
 // Frees textures and memory.
 fn view_finish(v: *view) void = {
 	free(v.marks);
+	free(v.changes);
 	drop_digits(v);
 	for (let i = 0z; i < len(v.rows); i += 1) {
 		drop_texture(&v.rows[i]);
@@ -633,6 +653,47 @@ fn gutter_w(cv: *canvas, count: size) f32 = {
 	};
 	const zero: [1]u8 = [48];
 	return (digits: f32) * text_width(cv.font, zero[..]) + 28.0f32 * cv.scale;
+};
+
+// The git bar of a line: a strip at the right edge of the gutter, hollow when staged.
+// A deletion is a small triangle on the border between two lines.
+fn draw_change_bar(v: *view, ren: *opaque, cv: *canvas, th: *theme::theme, line: size, gw: f32, ry: f32, lh: f32) void = {
+	const s = cv.scale;
+	for (let c .. v.changes) {
+		const col = change_color(c.kind);
+		const a = if (c.staged) 0.5f32 else 1.0f32;
+		if (c.kind == 2) {
+			if (c.first != line) {
+				continue;
+			};
+			for (let i = 0z; i < 3; i += 1) {
+				const w = (6.0f32 - 2.0f32 * (i: f32)) * s;
+				fill(ren, cv.ox + gw - 7.0f32 * s - 1.0f32 * s, ry - 3.0f32 * s + (i: f32) * 2.0f32 * s, w, 2.0f32 * s, col, a);
+			};
+			continue;
+		};
+		if (line < c.first || line >= c.first + c.count) {
+			continue;
+		};
+		if (c.staged) {
+			// outline only, so a staged block reads as "handled"
+			fill(ren, cv.ox + gw - 7.0f32 * s, ry, 3.0f32 * s, lh, col, 0.22f32);
+			fill(ren, cv.ox + gw - 7.0f32 * s, ry, 1.0f32 * s, lh, col, 0.8f32);
+		} else {
+			fill(ren, cv.ox + gw - 7.0f32 * s, ry, 3.0f32 * s, lh, col, 1.0f32);
+		};
+		return;
+	};
+};
+
+// Top of a line on screen (the same math the frame uses).
+fn line_top(v: *view, cv: *canvas, line: size) f32 =
+	cv.oy + v.pad_y * cv.scale + (line: f32) * cv.lh - v.scroll_y;
+
+// Where the text of a line ends on screen, for things drawn after it.
+fn line_end_x(v: *view, cv: *canvas, b: *buffer::buffer, line: size) f32 = {
+	const w = prefix_width(v, cv.font, b, buffer::line_start(b, line), buffer::line_end(b, line));
+	return cv.ox + gutter_w(cv, buffer::line_count(b)) + 10.0f32 * cv.scale + w - v.scroll_x;
 };
 
 fn left_pad(cv: *canvas, count: size) f32 = gutter_w(cv, count) + 10.0f32 * cv.scale;
@@ -1192,6 +1253,7 @@ fn view_frame(
 			sdl_set_render_draw_color(ren, gc.r, gc.g, gc.b, 255);
 			sdl_render_fill_rect(ren, &dot);
 		};
+		draw_change_bar(v, ren, cv, th, line, gw, ry, lh);
 		if (line == cur_line) {
 			draw_number(v, ren, line + 1, cv.ox + gw - 14.0f32 * cv.scale, ry, lh, th.accent, 255);
 		} else {

@@ -3,6 +3,7 @@
 
 use anim;
 use fmt;
+use git;
 use paths;
 use strings;
 use theme;
@@ -72,6 +73,13 @@ type action = enum u8 {
 	GRAPH_DEPTH,
 	GRAPH_DIR,
 	GRAPH_LAYOUT,
+	GIT_STAGE,
+	GIT_REVERT,
+	GIT_NEXT,
+	GIT_PREV,
+	GIT_CLOSE,
+	GIT_STAGE_FILE,
+	GIT_UNSTAGE_FILE,
 };
 
 type hit = struct {
@@ -107,6 +115,8 @@ const file_items: [_]item = [
 	item { label = "Close tab", hint = "Ctrl+W", act = action::TAB_CLOSE_ACTIVE },
 	item { label = "Find…", hint = "Ctrl+F", act = action::FIND },
 	item { label = "Go to line…", hint = "Ctrl+G", act = action::GOTO_LINE },
+	item { label = "Stage file", hint = "", act = action::GIT_STAGE_FILE },
+	item { label = "Unstage file", hint = "", act = action::GIT_UNSTAGE_FILE },
 ];
 
 const project_items: [_]item = [
@@ -134,6 +144,15 @@ type ui = struct {
 	lsp_state: u8,
 	lsp_err: size,
 	lsp_warn: size,
+
+	// Git for the tree colors and the status bar; the repository is owned by gitui.
+	repo: nullable *git::repo,
+	git_branch: str,
+	git_ahead: size,
+	git_behind: size,
+	git_staged: size,
+	git_changed: size,
+	git_conflict: size,
 
 	// Mouse in buffer pixels.
 	mx: f32,
@@ -220,6 +239,13 @@ fn ui_new() ui = {
 		lsp_state = 0,
 		lsp_err = 0,
 		lsp_warn = 0,
+		repo = null,
+		git_branch = "",
+		git_ahead = 0,
+		git_behind = 0,
+		git_staged = 0,
+		git_changed = 0,
+		git_conflict = 0,
 		mx = -1.0,
 		my = -1.0,
 		sb_open = true,
@@ -844,6 +870,27 @@ fn name_of_file(path: str) str = {
 	return paths::basename(path);
 };
 
+fn git_color(st: git::state) theme::rgb = switch (st) {
+case git::state::MODIFIED => yield theme::rgb { r = 0xe5, g = 0xc0, b = 0x7b };
+case git::state::ADDED, git::state::STAGED => yield theme::rgb { r = 0x7f, g = 0xc8, b = 0x8f };
+case git::state::UNTRACKED => yield theme::rgb { r = 0x6f, g = 0xcf, b = 0xb0 };
+case git::state::RENAMED => yield theme::rgb { r = 0x61, g = 0xaf, b = 0xef };
+case git::state::DELETED => yield theme::rgb { r = 0xe0, g = 0x6c, b = 0x75 };
+case git::state::CONFLICT => yield theme::rgb { r = 0xff, g = 0x7a, b = 0xb2 };
+case => yield theme::rgb { r = 0x9a, g = 0xa5, b = 0xb1 };
+};
+
+fn git_letter(st: git::state) str = switch (st) {
+case git::state::MODIFIED => yield "M";
+case git::state::ADDED => yield "A";
+case git::state::STAGED => yield "S";
+case git::state::UNTRACKED => yield "U";
+case git::state::RENAMED => yield "R";
+case git::state::DELETED => yield "D";
+case git::state::CONFLICT => yield "!";
+case => yield "";
+};
+
 fn draw_status(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	const s = cv.scale;
 	const ren = cv.ren;
@@ -864,6 +911,38 @@ fn draw_status(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	x += pw + 18.0f32 * s;
 	x += draw_text(u, cv, "UTF-8", x, ty, dim, 1.0f32) + 14.0f32 * s;
 	x += draw_text(u, cv, if (u.crlf) "CRLF" else "LF", x, ty, dim, 1.0f32) + 18.0f32 * s;
+	if (len(u.git_branch) > 0) {
+		const gc = if (u.git_conflict > 0) git_color(git::state::CONFLICT) else th.accent;
+		fill(ren, x, ty + cv.lh / 2.0f32 - 3.0f32 * s, 6.0f32 * s, 6.0f32 * s, gc, 0.9f32);
+		x += 12.0f32 * s;
+		x += draw_text(u, cv, u.git_branch, x, ty, gc, 1.0f32) + 8.0f32 * s;
+		if (u.git_ahead > 0) {
+			const t = fmt::asprintf("↑{}", u.git_ahead)!;
+			defer free(t);
+			x += draw_text(u, cv, t, x, ty, dim, 1.0f32) + 6.0f32 * s;
+		};
+		if (u.git_behind > 0) {
+			const t = fmt::asprintf("↓{}", u.git_behind)!;
+			defer free(t);
+			x += draw_text(u, cv, t, x, ty, dim, 1.0f32) + 6.0f32 * s;
+		};
+		if (u.git_conflict > 0) {
+			const t = fmt::asprintf("{} conflict{}", u.git_conflict, if (u.git_conflict == 1) "" else "s")!;
+			defer free(t);
+			x += draw_text(u, cv, t, x, ty, git_color(git::state::CONFLICT), 1.0f32) + 8.0f32 * s;
+		};
+		if (u.git_staged > 0) {
+			const t = fmt::asprintf("{} staged", u.git_staged)!;
+			defer free(t);
+			x += draw_text(u, cv, t, x, ty, git_color(git::state::ADDED), 1.0f32) + 8.0f32 * s;
+		};
+		if (u.git_changed > 0) {
+			const t = fmt::asprintf("{} changed", u.git_changed)!;
+			defer free(t);
+			x += draw_text(u, cv, t, x, ty, git_color(git::state::MODIFIED), 1.0f32) + 8.0f32 * s;
+		};
+		x += 10.0f32 * s;
+	};
 	if (u.lsp_state != 0) {
 		const lbl = if (u.lsp_state == 1) fmt::asprintf("{}…", u.lsp_name)! else strings::dup(u.lsp_name)!;
 		defer free(lbl);
@@ -996,7 +1075,30 @@ fn draw_sidebar(u: *ui, cv: *canvas, th: *theme::theme) void = {
 		if (e.is_dir) {
 			col = mix(th.fg, th.accent, 0.25f32);
 		};
-		draw_text(u, cv, e.name, ix + 36.0f32 * s, y + (row_h - cv.lh) / 2.0f32, col, 0.95f32);
+		let gst = git::state::CLEAN;
+		match (u.repo) {
+		case let r: *git::repo =>
+			match (git::rel(r, e.path)) {
+			case let p: str =>
+				gst = git::state_of(r, p, e.is_dir);
+			case void => void;
+			};
+		case null => void;
+		};
+		let galpha = 0.95f32;
+		if (gst == git::state::IGNORED) {
+			col = mix(th.fg, th.bg, 0.55f32);
+			galpha = 0.7f32;
+		} else if (gst != git::state::CLEAN) {
+			col = mix(col, git_color(gst), 0.8f32);
+		};
+		draw_text(u, cv, e.name, ix + 36.0f32 * s, y + (row_h - cv.lh) / 2.0f32, col, galpha);
+		if (gst != git::state::CLEAN && gst != git::state::IGNORED) {
+			// a letter for files, a dot for folders: what is inside is not one thing
+			const tag = if (e.is_dir) "●" else git_letter(gst);
+			const tw = text_w(u, cv, tag);
+			draw_text(u, cv, tag, rx + rw - tw - 10.0f32 * s, y + (row_h - cv.lh) / 2.0f32, git_color(gst), 0.9f32);
+		};
 		// Click area clipped to the visible part of the list.
 		let hy = y;
 		let hh2 = row_h;

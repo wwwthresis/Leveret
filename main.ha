@@ -174,6 +174,7 @@ type app = struct {
 	greet: greet,
 	term: tpanel,
 	l: lstate,
+	g: gstate,
 	// editor area height and bottom edge of the last frame, for dragging the panel's top edge
 	term_area_h: f32,
 	term_area_bottom: f32,
@@ -324,6 +325,7 @@ fn close_tab(a: *app, i: size) void = {
 		return;
 	};
 	lsp_closed(a, a.docs[i].path);
+	git_closed(a, a.docs[i].path);
 	editor::finish(&a.docs[i].ed);
 	if (len(a.docs[i].path) > 0) {
 		session::backup_remove(a.docs[i].path);
@@ -628,6 +630,7 @@ fn do_save(a: *app) void = {
 		d.overwrite_armed = false;
 		ui_refresh(&a.u);
 		lsp_saved(a, d);
+		git_poke(a);
 		say(a, "Saved");
 	} else {
 		say(a, "Could not save the file");
@@ -946,6 +949,7 @@ fn run_action(a: *app, act: action) void = {
 		prompt_new_folder(a);
 	case action::REFRESH =>
 		ui_refresh(&a.u);
+		git_poke(a);
 		say(a, "Tree refreshed");
 	case action::UNDO =>
 		editor::undo(&cur(a).ed);
@@ -967,6 +971,9 @@ fn run_action(a: *app, act: action) void = {
 		close_tab(a, a.u.picked);
 	case action::OPEN_RECENT =>
 		open_recent(a, a.u.picked);
+	case action::GIT_STAGE, action::GIT_REVERT, action::GIT_NEXT, action::GIT_PREV,
+			action::GIT_CLOSE, action::GIT_STAGE_FILE, action::GIT_UNSTAGE_FILE =>
+		git_action(a, act);
 	case action::TERMINAL =>
 		tpanel_toggle(a);
 	case action::EXTERNAL_TERMINAL =>
@@ -1152,6 +1159,10 @@ fn editor_click(a: *app, x: f32, y: f32, clicks: u8) void = {
 	const pos = view_hit(&a.v, &a.ecv, &cur(a).ed, x, y);
 	lsp_comp_close(a);
 	lsp_hover_clear(a);
+	if (clicks == 1 && git_gutter_click(a, x, y)) {
+		return;
+	};
+	git_peek_close(a);
 	if (clicks == 1 && (sdl_get_mod_state() & KMOD_CTRL) != 0) {
 		editor::set_cursor(&cur(a).ed, pos, false);
 		lsp_definition(a, pos);
@@ -1328,6 +1339,9 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 	const ctrl = (k.mods & KMOD_CTRL) != 0;
 	const shift = (k.mods & KMOD_SHIFT) != 0;
 	if (!a.gv.active) {
+		if (git_key(a, k)) {
+			return;
+		};
 		if (lsp_key(a, k)) {
 			return;
 		};
@@ -1598,6 +1612,7 @@ export fn main() void = {
 		recent = session::recent_load(),
 		term = tpanel_new(),
 		l = lsp_new(),
+		g = git_new(),
 		term_area_h = 1.0,
 		term_area_bottom = 0.0,
 		greet = greet { font = null, glyphs = [], title_w = 0.0, title_h = 0.0, subtitle = "", scene = mood::scene::MOTES, winter = false, born = 0, gone_at = 0, sticky = false },
@@ -1617,6 +1632,7 @@ export fn main() void = {
 		gv = gview_new(gfont, scale),
 	};
 	lsp_configure(&a.l, &cfg);
+	git_configure(&a, cfg.git, cfg.git_blame);
 	append(a.docs, new_doc(ed, ""))!;
 	a.close_armed = len(a.docs);
 	view_set_mascot(&a.v, load_mascot(ren));
@@ -1876,6 +1892,7 @@ export fn main() void = {
 		a.u.line = buffer::line_of(&cur(&a).ed.buf, cur(&a).ed.cur) + 1;
 		a.u.col = column_of(&cur(&a).ed);
 		const lsp_wait = lsp_tick(&a);
+		const git_wait = git_tick(&a);
 
 		sdl_get_current_render_output_size(ren, &cw, &ch);
 		const now_ns = sdl_get_ticks_ns();
@@ -1938,8 +1955,8 @@ export fn main() void = {
 				p.animating = true;
 			};
 		};
-		if (!p.animating && (lsp_wait || len(a.l.clients) > 0)) {
-			const lim: u32 = if (lsp_wait) 50 else 120;
+		if (!p.animating && (lsp_wait || git_wait || len(a.l.clients) > 0)) {
+			const lim: u32 = if (lsp_wait || git_wait) 50 else 120;
 			if (p.wake_ms == 0 || p.wake_ms > lim) {
 				p.wake_ms = lim;
 			};
@@ -1959,6 +1976,7 @@ export fn main() void = {
 		};
 		ui_busy = ui_draw(&a.u, &full, &a.th, a.v.mascot, a.v.mascot_aspect, idle);
 		lsp_draw(&a, &full, &a.th);
+		git_draw(&a, &full, &a.th);
 		// After drawing: the hit list of this frame is complete only now.
 		let ck = ui_cursor_kind(&a.u);
 		if (a.gv.active) {
@@ -1978,6 +1996,7 @@ export fn main() void = {
 	greet_finish(&a.greet);
 	tpanel_finish(&a.term);
 	lsp_finish(&a.l);
+	git_finish(&a);
 	edit_close(&a, true);
 	free(shown_path);
 	gview_finish(&a.gv);
