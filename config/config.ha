@@ -22,6 +22,9 @@ export type config = struct {
 	theme: str,
 	// Language servers on or off.
 	lsp: bool,
+	// Git marks in the tree and gutter, and the blame text after the cursor line.
+	git: bool,
+	git_blame: bool,
 	// `lsp.<language> = command` overrides; an empty command switches that language off.
 	servers: []server,
 	// Lines that couldn't be understood, for the caller to report.
@@ -41,6 +44,8 @@ export fn new() config = config {
 	restore_session = true,
 	theme = "auto",
 	lsp = true,
+	git = true,
+	git_blame = true,
 	servers = [],
 	problems = [],
 };
@@ -160,6 +165,24 @@ fn set(c: *config, key: str, val: str) bool = {
 		case =>
 			return false;
 		};
+	case "git" =>
+		switch (val) {
+		case "true", "yes", "on" =>
+			c.git = true;
+		case "false", "no", "off" =>
+			c.git = false;
+		case =>
+			return false;
+		};
+	case "git.blame" =>
+		switch (val) {
+		case "true", "yes", "on" =>
+			c.git_blame = true;
+		case "false", "no", "off" =>
+			c.git_blame = false;
+		case =>
+			return false;
+		};
 	case "font" =>
 		free(c.font);
 		c.font = strings::dup(val)!;
@@ -260,6 +283,15 @@ fn set(c: *config, key: str, val: str) bool = {
 	assert(c.indent == "   ");
 	assert(len(c.problems) == 3);
 	assert(c.problems[1] == "config line 2: expected key = value");
+};
+
+@test fn git_keys() void = {
+	let c = new();
+	defer finish(&c);
+	assert(c.git && c.git_blame);
+	parse(&c, "git = off\ngit.blame = no\ngit.blame = maybe");
+	assert(!c.git && !c.git_blame);
+	assert(len(c.problems) == 1);
 };
 
 @test fn lsp_keys() void = {

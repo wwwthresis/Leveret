@@ -73,6 +73,18 @@ in your own terminal. 256 colors and truecolor, scrollback (wheel or `Shift+PgUp
 resize. Prefer your own emulator? **Project > Open in external terminal** starts `$TERMINAL`, or the
 first of kitty, foot, alacritty, wezterm, ghostty, gnome-terminal, konsole and friends found on `PATH`.
 
+### Git
+Open a folder that is a repository and git shows up everywhere without a plugin:
+
+- **Tree.** Names are colored by state (modified, staged, new, deleted, conflict) with a letter on the right; a folder takes the strongest state of what is inside and shows a dot. Ignored files fade out.
+- **Gutter.** Green, amber and red bars mark added, changed and removed lines against `HEAD`, and they follow the buffer as you type, saved or not. A block that is already staged is drawn as an outline.
+- **Peek.** Click a bar (or press `F7` / `Shift+F7` to walk through the changes) to see the old text. **Stage** puts just that block into the index, **Revert** puts the old text back as one undo step.
+- **Blame.** The line under the cursor shows who changed it, when, and the commit subject, faded after the end of the line. It reads the unsaved buffer, so lines you just typed say so.
+- **Status bar.** Branch, ahead/behind, conflicts, and counts of staged and changed files. **File > Stage file / Unstage file** do the whole file.
+
+It talks to the `git` binary, never holds a lock, and rereads status when `HEAD` or the index moves.
+`git = off` and `git.blame = off` in the config switch it off.
+
 ### Language servers
 Leveret speaks LSP to whatever server is installed; nothing is bundled.
 
@@ -128,6 +140,7 @@ opacity = 92
 restore_session = true
 theme = auto         # auto (Hearth in winter), hearth, default
 lsp = on             # language servers; lsp.<language> = command overrides one
+git = on             # git marks, peek and status; git.blame = off hides the blame text
 ```
 
 The indent style of an opened file wins over `indent`; without a clear style, Hare, Go and C
@@ -157,6 +170,7 @@ are out of focus. On start Leveret greets you by name with a scene for the seaso
 | New / close / switch tab | `Ctrl+T` / `Ctrl+W` / `Ctrl+Tab` |
 | Find / replace | `Ctrl+F` / `Ctrl+H` |
 | Go to line | `Ctrl+G` |
+| Next / previous git change | `F7` / `Shift+F7` |
 | Comment line or selection | `Ctrl+/` |
 | Duplicate line | `Ctrl+D` |
 | Move lines | `Alt+Up` / `Alt+Down` |
@@ -180,12 +194,14 @@ Web endpoints and routes are not detected yet.
 ```
 main.ha, ui.ha, view.ha   window, input, rendering of the editor
 graphview.ha              the graph canvas (GUI)
+gitui.ha                  git marks, peek and blame in the editor (GUI)
 graph/                    graph model, layout, focus and filters (no GUI)
 editor/, buffer/          text editing core
 syntax/                   table-driven lexer
 search/, paths/, tree/    find, path helpers, project tree
 config/, session/         config file, saved session, recent files, backups
 term/, json/, lsp/        pty and terminal emulator, JSON, language server client
+intel/, git/              Hare analyzer; git status, diff, blame and staging (no GUI)
 theme/, anim/             colors and animation
 packaging/, tools/        desktop files, icon generator
 ```
@@ -194,6 +210,7 @@ The editing core and the graph model do not depend on SDL, so they can be tested
 
 ```sh
 hare test ./buffer ./editor ./graph ./syntax ./search ./config ./session ./json ./intel
+hare test ./git
 hare test -lc ./term ./lsp   # libc for the pty and pipes
 ```
 
