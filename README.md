@@ -80,7 +80,8 @@ Open a folder that is a repository and git shows up everywhere without a plugin:
 - **Gutter.** Green, amber and red bars mark added, changed and removed lines against `HEAD`, and they follow the buffer as you type, saved or not. A block that is already staged is drawn as an outline.
 - **Peek.** Click a bar (or press `F7` / `Shift+F7` to walk through the changes) to see the old text. **Stage** puts just that block into the index, **Revert** puts the old text back as one undo step.
 - **Blame.** The line under the cursor shows who changed it, when, and the commit subject, faded after the end of the line. It reads the unsaved buffer, so lines you just typed say so.
-- **Status bar.** Branch, ahead/behind, conflicts, and counts of staged and changed files. **File > Stage file / Unstage file** do the whole file.
+- **Status bar.** Branch, ahead/behind, conflicts, and counts of staged and changed files. **Edit > Stage file / Unstage file** do the whole file.
+- **Git tab.** The Git toggle (top right) or the Files | Git switch in the sidebar shows the branch, a commit message field and the staged and changed files. `+` / `-` stage or unstage one file or a whole section, a click opens the file. `Enter` commits, `Shift+Enter` adds a line, `Esc` leaves the field. Commits run `git commit` without a terminal, so signing needs a running agent.
 
 It talks to the `git` binary, never holds a lock, and rereads status when `HEAD` or the index moves.
 `git = off` and `git.blame = off` in the config switch it off.

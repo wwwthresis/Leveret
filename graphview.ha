@@ -1345,9 +1345,6 @@ fn draw_card(a: *app, full: *canvas, th: *theme::theme, i: size, dim: bool) void
 	};
 	const r = 10.0f32 * s * z;
 
-	if (z >= 0.3f32) {
-		rrect(u, ren, x + 3.0f32 * s * z, y + 6.0f32 * s * z, w, h, r, theme::rgb { r = 0, g = 0, b = 0 }, 0.28f32 * k);
-	};
 	let edge_a = 0.22f32;
 	if (hovered) {
 		edge_a = 0.6f32;
@@ -1359,10 +1356,6 @@ fn draw_card(a: *app, full: *canvas, th: *theme::theme, i: size, dim: bool) void
 		edge_a = 0.75f32;
 	};
 	const ecol = if (selected) th.accent else kcol;
-	if (th.hearth && (selected || lit)) {
-		const g = (if (selected) 9.0f32 else 5.0f32) * s * z;
-		rrect(u, ren, x - g, y - g, w + 2.0f32 * g, h + 2.0f32 * g, r + g, th.accent, if (selected) 0.16f32 else 0.08f32);
-	};
 	rrect(u, ren, x - 1.5f32 * s * z, y - 1.5f32 * s * z, w + 3.0f32 * s * z, h + 3.0f32 * s * z, r + 1.5f32, ecol, edge_a * k);
 	rrect(u, ren, x, y, w, h, r, if (frozen) theme::frost(panel_color(th, 0.075f32), 22) else panel_color(th, 0.075f32), 0.985f32);
 

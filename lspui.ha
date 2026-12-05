@@ -801,7 +801,6 @@ fn draw_popup(a: *app, cv: *canvas, th: *theme::theme, lines: []str, x0: f32, y0
 	if (x + w > cv.w - 8.0f32 * s) x = cv.w - w - 8.0f32 * s;
 	if (x < 8.0f32 * s) x = 8.0f32 * s;
 	if (y + h > cv.h - STATUS_H * s - 4.0f32 * s) y = y0 - h - 28.0f32 * s;
-	rrect(&a.u, cv.ren, x + 1.0f32 * s, y + 3.0f32 * s, w, h, 9.0f32 * s, theme::rgb { r = 0, g = 0, b = 0 }, 0.28f32);
 	rrect(&a.u, cv.ren, x, y, w, h, 9.0f32 * s, panel_color(th, 0.12f32), 0.98f32);
 	if (err) {
 		fill(cv.ren, x + 6.0f32 * s, y + 8.0f32 * s, 2.0f32 * s, h - 16.0f32 * s, sev_color(1), 0.9f32);
@@ -841,7 +840,6 @@ fn lsp_draw(a: *app, cv: *canvas, th: *theme::theme) void = {
 		let y = gy + ecv.lh + 4.0f32 * s;
 		if (x + w > cv.w - 8.0f32 * s) x = cv.w - w - 8.0f32 * s;
 		if (y + h > cv.h - STATUS_H * s - 4.0f32 * s) y = gy - h - 4.0f32 * s;
-		rrect(&a.u, cv.ren, x + 1.0f32 * s, y + 3.0f32 * s, w, h, 9.0f32 * s, theme::rgb { r = 0, g = 0, b = 0 }, 0.28f32);
 		rrect(&a.u, cv.ren, x, y, w, h, 9.0f32 * s, panel_color(th, 0.12f32), 0.98f32);
 		for (let i = 0z; i < rows; i += 1) {
 			const idx = top + i;
