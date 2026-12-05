@@ -10,7 +10,7 @@ use theme;
 use tree;
 use types::c;
 
-def VERSION: str = "1.2";
+def VERSION: str = "1.3";
 
 def TOOLBAR_H: f32 = 46.0;
 def STATUS_H: f32 = 26.0;
