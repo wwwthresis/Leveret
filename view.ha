@@ -124,6 +124,8 @@ type view = struct {
 	lang: *const syntax::lang,
 	states: []u8,
 	states_n: size,
+	// The lexer ran out of its time slice before reaching the visible lines.
+	lex_short: bool,
 	tmp: []syntax::span,
 
 	// Text being searched for (matches are highlighted) and a copy of the current line.
@@ -198,6 +200,7 @@ fn view_new() view = {
 		lang = syntax::plain(),
 		states = [],
 		states_n = 0,
+		lex_short = false,
 		tmp = [],
 		find_query = [],
 		fline = [],
@@ -380,7 +383,24 @@ fn text_width(font: *opaque, s: []u8) f32 = {
 	return w: f32;
 };
 
-fn prefix_width(v: *view, font: *opaque, b: *buffer::buffer, from: size, to: size) f32 = {
+// Past this many bytes a line is shown cut off: a minified file with one 20 MB line would
+// otherwise mean a texture and a lexer pass over all of it, on every frame.
+def LINE_CAP: size = 4000;
+
+// `end` of a line starting at `from`, pulled back to LINE_CAP bytes (on a character boundary).
+fn cap_end(b: *buffer::buffer, from: size, end: size, cap: size) size = {
+	if (end - from <= cap) {
+		return end;
+	};
+	let e = from + cap;
+	for (e > from && (buffer::byte_at(b, e) & 0xC0) == 0x80) {
+		e -= 1;
+	};
+	return e;
+};
+
+fn prefix_width(v: *view, font: *opaque, b: *buffer::buffer, from: size, to_raw: size) f32 = {
+	const to = cap_end(b, from, to_raw, LINE_CAP);
 	delete(v.raw[..]);
 	buffer::slice_into(b, from, to, &v.raw);
 	fill_scratch(v, v.raw);
@@ -598,8 +618,11 @@ fn register_change(v: *view, ed: *editor::editor, font: *opaque, lh: f32) void =
 	const ch = &ed.last;
 	const b = &ed.buf;
 	v.seen_serial = ch.serial;
-	v.states_n = 0;
 	const line = buffer::line_of(b, ch.at);
+	// the state at the start of a line only depends on the lines above it
+	if (v.states_n > line + 1) {
+		v.states_n = line + 1;
+	};
 
 	if (ch.removed_lines == 0 && ch.inserted_lines == 0) {
 		// Edit within a single line: the new characters fade in, the rest
@@ -894,6 +917,11 @@ fn premul(c: u8, a: u8) u8 = ((c: u32) * (a: u32) / 255): u8;
 
 // ---- frame ----
 
+def LEX_SLICE_NS: u64 = 6000000;
+
+// Lines are lexed only this far; what follows on a longer line is guessed.
+def LEX_CAP: size = 20000;
+
 // Lexer state at the start of `line` (block comments and multi-line strings carry over from the
 // lines above).
 fn line_state(v: *view, b: *buffer::buffer, line: size) u8 = {
@@ -905,14 +933,29 @@ fn line_state(v: *view, b: *buffer::buffer, line: size) u8 = {
 		append(v.states, syntax::NORMAL)!;
 		v.states_n = 1;
 	};
+	// A jump into a huge file would lex everything above it in one frame. Work in slices
+	// instead: the lines meanwhile are drawn as plain code and fix themselves once the
+	// lexer has caught up.
+	if (v.lex_short && v.states_n <= line) {
+		return syntax::NORMAL;
+	};
+	const t0 = sdl_get_ticks_ns();
 	for (v.states_n <= line) {
 		const i = v.states_n - 1;
 		delete(v.raw[..]);
-		buffer::slice_into(b, buffer::line_start(b, i), buffer::line_end(b, i), &v.raw);
+		const lsi = buffer::line_start(b, i);
+		buffer::slice_into(b, lsi, cap_end(b, lsi, buffer::line_end(b, i), LEX_CAP), &v.raw);
 		fill_scratch(v, v.raw);
 		const next = syntax::highlight_line(v.lang, v.states[i], v.scratch, &v.tmp);
 		append(v.states, next)!;
 		v.states_n += 1;
+		if (v.states_n % 256 == 0 && sdl_get_ticks_ns() - t0 > LEX_SLICE_NS) {
+			break;
+		};
+	};
+	if (v.states_n <= line) {
+		v.lex_short = true;
+		return syntax::NORMAL;
 	};
 	return v.states[line];
 };
@@ -941,7 +984,7 @@ fn view_hit(v: *view, cv: *canvas, ed: *editor::editor, px: f32, py: f32) size =
 		line = count - 1;
 	};
 	const ls = buffer::line_start(b, line);
-	let le = buffer::line_end(b, line);
+	let le = cap_end(b, ls, buffer::line_end(b, line), LINE_CAP);
 	if (le > ls && buffer::byte_at(b, le - 1) == 13) {
 		le -= 1;
 	};
@@ -1093,7 +1136,7 @@ fn view_frame(
 	};
 	for (let line = first; line <= last; line += 1) {
 		const ls = buffer::line_start(b, line);
-		const le = buffer::line_end(b, line);
+		const le = cap_end(b, ls, buffer::line_end(b, line), LINE_CAP);
 		const slot = line % len(v.rows);
 
 		const lstate = line_state(v, b, line);
@@ -1289,7 +1332,9 @@ fn view_frame(
 	if (bl.wait_ms == 0) {
 		moving = true;
 	};
-	return pace { animating = moving, wake_ms = bl.wait_ms };
+	const lex_more = v.lex_short;
+	v.lex_short = false;
+	return pace { animating = moving || lex_more, wake_ms = bl.wait_ms };
 };
 
 // Resets the view state when the document changes (a different file).
