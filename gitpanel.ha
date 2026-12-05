@@ -63,6 +63,26 @@ fn tail_of(u: *ui, cv: *canvas, s: str, w: f32) str = {
 	return "";
 };
 
+// The longest start of s that fits in w, and what is left of s after it.
+fn fit(u: *ui, cv: *canvas, s: str, w: f32) (str, str) = {
+	if (text_w(u, cv, s) <= w) {
+		return (s, "");
+	};
+	const b = strings::toutf8(s);
+	let end = len(b);
+	for (end > 0) {
+		end -= 1;
+		for (end > 0 && (b[end] & 0xC0) == 0x80) {
+			end -= 1;
+		};
+		const t = strings::fromutf8_unsafe(b[..end]);
+		if (text_w(u, cv, t) <= w) {
+			return (t, strings::fromutf8_unsafe(b[end..]));
+		};
+	};
+	return ("", s);
+};
+
 // A small flat button; returns whether it was drawn as enabled.
 fn flat_button(
 	u: *ui,
@@ -182,15 +202,14 @@ fn draw_git_panel(u: *ui, cv: *canvas, th: *theme::theme, w: f32, top: f32, bot:
 	y += bh + 6.0f32 * s;
 
 	if (len(u.git_err) > 0) {
-		const err = strings::fromutf8_unsafe(u.git_err);
-		const (l1, rest) = strings::cut(err, "\n");
-		const (l2, _) = strings::cut(strings::trim(rest), "\n");
 		const red = git_color(git::state::DELETED);
-		draw_text(u, cv, tail_of(u, cv, l1, inner), pad, y, red, 1.0f32);
-		y += cv.lh;
-		if (len(l2) > 0) {
-			draw_text(u, cv, tail_of(u, cv, l2, inner), pad, y, red, 0.8f32);
+		let rest = strings::trim(strings::fromutf8_unsafe(u.git_err));
+		for (let n = 0z; n < 4 && len(rest) > 0; n += 1) {
+			const (line, after) = strings::cut(rest, "\n");
+			const cut_at = fit(u, cv, line, inner);
+			draw_text(u, cv, cut_at.0, pad, y, red, if (n == 0) 1.0f32 else 0.8f32);
 			y += cv.lh;
+			rest = strings::trim(if (len(cut_at.1) > 0) strings::fromutf8_unsafe(strings::toutf8(rest)[len(cut_at.0)..]) else after);
 		};
 		y += 4.0f32 * s;
 	};

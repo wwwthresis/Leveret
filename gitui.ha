@@ -160,6 +160,7 @@ fn blame_drop(g: *gstate) void = {
 };
 
 fn git_finish(a: *app) void = {
+	git::forget_passphrase();
 	git_drop_repo(&a.g);
 	free(a.g.docs);
 };
@@ -761,6 +762,15 @@ fn git_commit(a: *app) void = {
 	match (git::commit_staged(r, msg)) {
 	case let e: str =>
 		git_set_err(a, e);
+		const text = strings::fromutf8_unsafe(a.u.git_err);
+		if (strings::contains(text, "passphrase") || strings::contains(text, "askpass")
+				|| strings::contains(text, "Load key")) {
+			// the signing key is locked: ask for its passphrase and try again
+			git::forget_passphrase();
+			ui_open_prompt(&a.u, action::GIT_PASS, "Passphrase for the signing key",
+				"Kept in memory until you quit", "");
+			a.u.prompt_secret = true;
+		};
 		free(e);
 	case void =>
 		delete(a.u.cmsg[..]);

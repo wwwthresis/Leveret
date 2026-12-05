@@ -12,6 +12,51 @@ export type result = struct {
 
 let counter: u32 = 0;
 
+// Passphrase for signing, kept only in memory, and the script that hands it to ssh-keygen.
+let secret: []u8 = [];
+let helper: str = "";
+
+// Remembers the passphrase of the signing key for later commands. The script contains no
+// secret: it echoes an environment variable that only the child process gets.
+export fn set_passphrase(pass: str) bool = {
+	forget_passphrase();
+	counter += 1;
+	const path = fmt::asprintf("{}/leveret-askpass-{}-{}", tmpdir(), exec::self(): int, counter)!;
+	match (os::create(path, 0o700, fs::flag::WRONLY | fs::flag::EXCL)) {
+	case let f: io::file =>
+		const ok = match (io::writeall(f, strings::toutf8("#!/bin/sh\nprintf '%s\\n' \"$LEVERET_PASS\"\n"))) {
+		case size => yield true;
+		case io::error => yield false;
+		};
+		io::close(f)!;
+		if (!ok) {
+			os::remove(path)!;
+			free(path);
+			return false;
+		};
+	case =>
+		free(path);
+		return false;
+	};
+	helper = path;
+	append(secret, strings::toutf8(pass)...)!;
+	return true;
+};
+
+export fn forget_passphrase() void = {
+	for (let i = 0z; i < len(secret); i += 1) {
+		secret[i] = 0;
+	};
+	delete(secret[..]);
+	if (len(helper) > 0) {
+		match (os::remove(helper)) {
+		case => void;
+		};
+		free(helper);
+		helper = "";
+	};
+};
+
 fn tmpdir() str = match (os::getenv("TMPDIR")) {
 case let s: str => yield if (len(s) > 0) s else "/tmp";
 case void => yield "/tmp";
@@ -60,6 +105,12 @@ fn run(dir: str, args: []str, keep_err: bool) result = {
 	};
 	match (exec::setenv(&cmd, "GIT_TERMINAL_PROMPT", "0")) {
 	case => void;
+	};
+	if (len(helper) > 0) {
+		// ssh-keygen asks through this when there is no terminal to ask on
+		exec::setenv(&cmd, "SSH_ASKPASS", helper)!;
+		exec::setenv(&cmd, "SSH_ASKPASS_REQUIRE", "force")!;
+		exec::setenv(&cmd, "LEVERET_PASS", strings::fromutf8_unsafe(secret))!;
 	};
 	if (len(dir) > 0) {
 		exec::chdir(&cmd, dir);

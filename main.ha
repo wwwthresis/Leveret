@@ -2,6 +2,7 @@ use buffer;
 use config;
 use editor;
 use fmt;
+use git;
 use fs;
 use os;
 use bytes;
@@ -761,10 +762,28 @@ fn create_empty_file(a: *app, full: str) bool = {
 // Dialog confirmation (Enter).
 fn confirm_prompt(a: *app) void = {
 	const kind = a.u.prompt_kind;
-	const raw = strings::dup(strings::trim(ui_prompt_str(&a.u)))!;
-	defer free(raw);
+	// no trimming for a passphrase: spaces can be part of it
+	const raw = if (kind == action::GIT_PASS)
+		strings::dup(ui_prompt_str(&a.u))!
+	else
+		strings::dup(strings::trim(ui_prompt_str(&a.u)))!;
+	defer {
+		const bytes = strings::toutf8(raw);
+		for (let i = 0z; i < len(bytes); i += 1) {
+			bytes[i] = 0;
+		};
+		free(raw);
+	};
 	ui_close_prompt(&a.u);
 	if (len(raw) == 0) {
+		return;
+	};
+	if (kind == action::GIT_PASS) {
+		if (git::set_passphrase(raw)) {
+			git_commit(a);
+		} else {
+			say(a, "Could not prepare the passphrase helper");
+		};
 		return;
 	};
 	const full = paths::resolve(a.root, raw);

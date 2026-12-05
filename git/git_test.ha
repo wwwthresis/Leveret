@@ -1,3 +1,4 @@
+use os::exec;
 use bytes;
 use fs;
 use io;
@@ -207,4 +208,43 @@ fn fixture() void = {
 	assert(strings::hasprefix(strings::fromutf8_unsafe(res.out), "-m \"quoted\"\n\nbody line"));
 	refresh(&r);
 	assert(r.n_staged == 0);
+};
+
+@test fn signs_with_a_typed_passphrase() void = {
+	fixture();
+	const key = "/tmp/leveret-git-test-key";
+	match (os::remove(key)) {
+	case => void;
+	};
+	const gen = exec::cmd("ssh-keygen", "-q", "-t", "ed25519", "-N", "s3cret", "-f", key);
+	match (gen) {
+	case let c: exec::command =>
+		const p = exec::start(&c)!;
+		exec::check(&exec::wait(&p)!)!;
+	case => return; // no ssh-keygen here, nothing to test
+	};
+	sh(["config", "gpg.format", "ssh"]);
+	sh(["config", "gpg.ssh.program", "ssh-keygen"]);
+	sh(["config", "user.signingkey", key]);
+	sh(["config", "commit.gpgsign", "true"]);
+	put("/tmp/leveret-git-test/a.txt", "signed\n");
+	let r = open(DIR) as repo;
+	defer finish(&r);
+	assert(stage(&r, "a.txt"));
+
+	// locked key and nobody to ask: git says so
+	match (commit_staged(&r, "locked")) {
+	case let e: str =>
+		assert(strings::contains(e, "passphrase") || strings::contains(e, "askpass") || strings::contains(e, "Load key"), e);
+		free(e);
+	case void => abort("signed without the passphrase");
+	};
+
+	assert(set_passphrase("s3cret"));
+	match (commit_staged(&r, "unlocked")) {
+	case void => void;
+	case let e: str => abort(e);
+	};
+	forget_passphrase();
+	assert(len(helper) == 0 && len(secret) == 0);
 };

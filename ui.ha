@@ -82,6 +82,7 @@ type action = enum u8 {
 	GIT_STAGE_FILE,
 	GIT_UNSTAGE_FILE,
 	GIT_PANEL,
+	GIT_PASS,
 	SB_FILES,
 	SB_GIT,
 	GIT_MSG,
@@ -217,6 +218,8 @@ type ui = struct {
 	prompt_title: str,
 	prompt_hint: str,
 	prompt_text: []u8,
+	// Shown as dots and wiped on close (passphrases).
+	prompt_secret: bool,
 	prompt_k: f32,
 
 	// Find bar (not modal: the editor stays visible and keeps its selection).
@@ -301,6 +304,7 @@ fn ui_new() ui = {
 		prompt_title = "",
 		prompt_hint = "",
 		prompt_text = [],
+		prompt_secret = false,
 		prompt_k = 0.0,
 		find = false,
 		find_text = [],
@@ -412,6 +416,7 @@ fn ui_open_prompt(u: *ui, kind: action, title: str, hint: str, initial: str) voi
 	u.prompt_hint = hint;
 	delete(u.prompt_text[..]);
 	append(u.prompt_text, strings::toutf8(initial)...)!;
+	u.prompt_secret = false;
 	u.prompt_k = 0.0;
 	u.menu = action::NONE;
 };
@@ -419,6 +424,13 @@ fn ui_open_prompt(u: *ui, kind: action, title: str, hint: str, initial: str) voi
 fn ui_close_prompt(u: *ui) void = {
 	u.prompt = false;
 	u.prompt_kind = action::NONE;
+	if (u.prompt_secret) {
+		for (let i = 0z; i < len(u.prompt_text); i += 1) {
+			u.prompt_text[i] = 0;
+		};
+		delete(u.prompt_text[..]);
+		u.prompt_secret = false;
+	};
 };
 
 // Dialog text as a string (empty if invalid UTF-8 was pasted).
@@ -442,6 +454,17 @@ fn ui_prompt_backspace(u: *ui) void = {
 		n -= 1;
 	};
 	delete(u.prompt_text[n..]);
+};
+
+// One dot per character, so a secret never reaches the text cache.
+fn dots(text: []u8) str = {
+	let out: []u8 = [];
+	for (let c .. text) {
+		if ((c & 0xC0) != 0x80) {
+			append(out, strings::toutf8("•")...)!;
+		};
+	};
+	return strings::fromutf8_unsafe(out);
 };
 
 fn ui_prompt_insert(u: *ui, s: []u8) void = {
@@ -1417,7 +1440,9 @@ fn draw_prompt(u: *ui, cv: *canvas, th: *theme::theme, idle_ms: u64) void = {
 
 	const clip = irect { x = (fx + 8.0f32 * s): int, y = fy: int, w = (fw - 16.0f32 * s): int, h = fh: int };
 	sdl_set_render_clip_rect(ren, &clip);
-	const content = ui_prompt_str(u);
+	const shown = if (u.prompt_secret) dots(u.prompt_text) else strings::dup(ui_prompt_str(u))!;
+	defer free(shown);
+	const content = shown;
 	const tw = text_w(u, cv, content);
 	let shift = 0.0f32;
 	const room = fw - 28.0f32 * s;
