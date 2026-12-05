@@ -424,6 +424,40 @@ export fn unstage(r: *repo, p: str) bool = {
 	return res.ok;
 };
 
+export fn stage_all(r: *repo) bool = {
+	const res = run(r.top, ["add", "-A"], false);
+	free(res.out);
+	return res.ok;
+};
+
+export fn unstage_all(r: *repo) bool = {
+	const res = run(r.top, ["reset", "-q"], false);
+	free(res.out);
+	return res.ok;
+};
+
+// Commits what is staged. On failure returns git's own message (the caller frees it).
+// The message goes through a file so it can't be taken for an option or cut by quoting.
+export fn commit_staged(r: *repo, msg: str) (void | str) = {
+	const path = match (stash(strings::toutf8(msg))) {
+	case let p: str => yield p;
+	case void => return strings::dup("could not write the message to a temp file")!;
+	};
+	defer {
+		match (os::remove(path)) {
+		case => void;
+		};
+		free(path);
+	};
+	const res = run(r.top, ["commit", "-q", "--cleanup=strip", "-F", path], true);
+	defer free(res.out);
+	if (res.ok) {
+		return;
+	};
+	const text = strings::trim(strings::fromutf8_unsafe(res.out));
+	return strings::dup(if (len(text) > 0) text else "git commit failed")!;
+};
+
 fn ends_with_newline(t: []u8) bool = len(t) > 0 && t[len(t) - 1] == '\n';
 
 fn put_line(patch: []u8, sign: u8, text: []u8) []u8 = {

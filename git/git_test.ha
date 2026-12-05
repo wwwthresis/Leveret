@@ -173,3 +173,38 @@ fn fixture() void = {
 	defer blame_finish(&b);
 	assert(len(b.lines) == 0);
 };
+
+@test fn commits_what_is_staged() void = {
+	fixture();
+	put("/tmp/leveret-git-test/a.txt", "changed\n");
+	put("/tmp/leveret-git-test/new.txt", "x\n");
+	let r = open(DIR) as repo;
+	defer finish(&r);
+
+	// nothing staged yet: git refuses and says why
+	match (commit_staged(&r, "nope")) {
+	case let e: str =>
+		assert(len(e) > 0);
+		free(e);
+	case void => abort("commit with nothing staged");
+	};
+
+	assert(stage_all(&r));
+	refresh(&r);
+	assert(r.n_staged == 2);
+	assert(unstage_all(&r));
+	assert(stage(&r, "a.txt"));
+	refresh(&r);
+	assert(r.n_staged == 1);
+
+	// quotes, a dash first and a second line must survive as they are
+	match (commit_staged(&r, "-m \"quoted\"\n\nbody line")) {
+	case void => void;
+	case let e: str => abort(e);
+	};
+	const res = run(DIR, ["log", "-1", "--format=%B"], false);
+	defer free(res.out);
+	assert(strings::hasprefix(strings::fromutf8_unsafe(res.out), "-m \"quoted\"\n\nbody line"));
+	refresh(&r);
+	assert(r.n_staged == 0);
+};
