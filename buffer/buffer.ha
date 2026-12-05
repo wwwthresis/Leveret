@@ -23,8 +23,12 @@ export type buffer = struct {
 	// Length of the whole text in bytes.
 	length: size,
 	// Offsets of line starts. Always contains at least one element (0).
-	// Recomputed entirely after every edit, which is O(text length).
+	// Kept up to date per edit: only the entries after the edit move.
 	line_starts: []size,
+	// Piece the last lookup ended in and where it starts: reading or typing stays near
+	// the previous spot, so the next lookup walks a few pieces instead of all of them.
+	hint_i: size,
+	hint_pos: size,
 };
 
 // Creates an empty buffer.
@@ -35,6 +39,8 @@ export fn new() buffer = {
 		pieces = [],
 		length = 0,
 		line_starts = [],
+		hint_i = 0,
+		hint_pos = 0,
 	};
 	reindex(&b);
 	return b;
@@ -80,6 +86,8 @@ export fn insert_bytes(b: *buffer, at: size, data: []u8) void = {
 	};
 
 	const (idx, off) = locate(b, at);
+	b.hint_i = 0;
+	b.hint_pos = 0;
 	if (off == 0) {
 		// Insertion at a piece boundary.
 		if (idx > 0) {
@@ -87,7 +95,7 @@ export fn insert_bytes(b: *buffer, at: size, data: []u8) void = {
 			if (prev.src == source::ADDED && prev.start + prev.length == start) {
 				b.pieces[idx - 1].length += len(data);
 				b.length += len(data);
-				reindex(b);
+				lines_inserted(b, at, data);
 				return;
 			};
 		};
@@ -116,7 +124,7 @@ export fn insert_bytes(b: *buffer, at: size, data: []u8) void = {
 		insert(b.pieces[idx + 1], added)!;
 	};
 	b.length += len(data);
-	reindex(b);
+	lines_inserted(b, at, data);
 };
 
 // Removes n bytes starting at position at (at + n <= b.length).
@@ -128,8 +136,10 @@ export fn remove_bytes(b: *buffer, at: size, n: size) void = {
 
 	// pos is the coordinate of the start of the current piece in the original text (before deletion).
 	const end = at + n;
-	let pos = 0z;
-	let i = 0z;
+	let (i, off) = locate(b, at);
+	let pos = at - off;
+	b.hint_i = 0;
+	b.hint_pos = 0;
 	for (i < len(b.pieces) && pos < end) {
 		const p = b.pieces[i];
 		const pend = pos + p.length;
@@ -179,7 +189,7 @@ export fn remove_bytes(b: *buffer, at: size, n: size) void = {
 	};
 
 	b.length -= n;
-	reindex(b);
+	lines_removed(b, at, n);
 };
 
 // Appends the bytes of range [start, end) to out.
@@ -188,8 +198,12 @@ export fn slice_into(b: *buffer, start: size, end: size, out: *[]u8) void = {
 	// append accepts only a name or a field, not *out, so we work
 	// with a local copy of the slice header and write it back at the end.
 	let acc = *out;
-	let pos = 0z;
-	for (let i = 0z; i < len(b.pieces) && pos < end; i += 1) {
+	if (start == end) {
+		return;
+	};
+	const (first, skip) = locate(b, start);
+	let pos = start - skip;
+	for (let i = first; i < len(b.pieces) && pos < end; i += 1) {
 		const p = b.pieces[i];
 		const pend = pos + p.length;
 		if (pend > start) {
@@ -219,16 +233,8 @@ export fn to_bytes(b: *buffer) []u8 = {
 // Byte at position i.
 export fn byte_at(b: *buffer, i: size) u8 = {
 	assert(i < b.length, "buffer::byte_at: position is past the end of the text");
-	let pos = 0z;
-	for (let k = 0z; k < len(b.pieces); k += 1) {
-		const p = b.pieces[k];
-		if (i < pos + p.length) {
-			const data = piece_bytes(b, p);
-			return data[i - pos];
-		};
-		pos += p.length;
-	};
-	abort("buffer::byte_at: unreachable");
+	const (k, off) = locate(b, i);
+	return piece_bytes(b, b.pieces[k])[off];
 };
 
 export fn line_count(b: *buffer) size = len(b.line_starts);
@@ -294,15 +300,32 @@ export fn next_char(b: *buffer, off: size) size = {
 	return n;
 };
 
-// Finds the piece containing position at, and the offset within it.
+// Finds the piece containing position at, and the offset within it. Starts from the piece
+// of the previous lookup when that is closer than the beginning.
 fn locate(b: *buffer, at: size) (size, size) = {
+	let i = 0z;
 	let pos = 0z;
-	for (let i = 0z; i < len(b.pieces); i += 1) {
+	if (b.hint_i < len(b.pieces) && b.hint_pos <= at) {
+		i = b.hint_i;
+		pos = b.hint_pos;
+	} else if (b.hint_i < len(b.pieces) && b.hint_pos - at < at) {
+		// the target is behind the hint but nearer to it than to the start
+		i = b.hint_i;
+		pos = b.hint_pos;
+		for (i > 0 && pos > at) {
+			i -= 1;
+			pos -= b.pieces[i].length;
+		};
+	};
+	for (i < len(b.pieces)) {
 		const n = b.pieces[i].length;
 		if (at < pos + n) {
+			b.hint_i = i;
+			b.hint_pos = pos;
 			return (i, at - pos);
 		};
 		pos += n;
+		i += 1;
 	};
 	return (len(b.pieces), 0z);
 };
@@ -314,7 +337,7 @@ fn piece_bytes(b: *buffer, p: piece) []u8 = {
 	return b.added[p.start..p.start + p.length];
 };
 
-// Rebuilds the line start index.
+// Builds the line start index from scratch (for a new buffer).
 fn reindex(b: *buffer) void = {
 	delete(b.line_starts[..]);
 	append(b.line_starts, 0z)!;
@@ -327,6 +350,38 @@ fn reindex(b: *buffer) void = {
 			};
 		};
 		pos += len(data);
+	};
+};
+
+// The text of data went in at position at: lines starting after it move, new ones appear.
+fn lines_inserted(b: *buffer, at: size, data: []u8) void = {
+	const li = line_of(b, at);
+	for (let i = li + 1; i < len(b.line_starts); i += 1) {
+		b.line_starts[i] += len(data);
+	};
+	let fresh: []size = [];
+	defer free(fresh);
+	for (let j = 0z; j < len(data); j += 1) {
+		if (data[j] == NL) {
+			append(fresh, at + j + 1)!;
+		};
+	};
+	if (len(fresh) > 0) {
+		insert(b.line_starts[li + 1], fresh...)!;
+	};
+};
+
+// n bytes at position at went away: lines whose break was inside vanish, the rest move up.
+fn lines_removed(b: *buffer, at: size, n: size) void = {
+	// a line starts at s when the break is at s - 1
+	const lo = line_of(b, at) + 1;
+	let hi = lo;
+	for (hi < len(b.line_starts) && b.line_starts[hi] <= at + n) {
+		hi += 1;
+	};
+	delete(b.line_starts[lo..hi]);
+	for (let i = lo; i < len(b.line_starts); i += 1) {
+		b.line_starts[i] -= n;
 	};
 };
 
@@ -411,4 +466,42 @@ fn content_is(b: *buffer, want: str) bool = {
 	insert_bytes(&c, 0, bytes_of("a\rb\n"));
 	assert(line_end(&c, 0) == 3);
 	assert(next_char(&c, 1) == 2);
+};
+
+// The incremental line index must always equal a fresh scan, whatever the edits.
+@test fn line_index_follows_edits() void = {
+	let b = new();
+	insert_bytes(&b, 0, bytes_of("alpha\nbeta\n\ngamma\ndelta"));
+	defer finish(&b);
+	const bits = ["x", "\n", "ab\ncd\n", "\n\n", "é\n", "tail"];
+	let seed = 12345u64;
+	for (let round = 0z; round < 600; round += 1) {
+		seed = seed * 6364136223846793005u64 + 1442695040888963407u64;
+		const r = (seed >> 33): size;
+		if (r % 3 != 0 || b.length == 0) {
+			insert_bytes(&b, (r / 7) % (b.length + 1), bytes_of(bits[(r / 3) % len(bits)]));
+		} else {
+			const at = (r / 7) % b.length;
+			let n = (r / 11) % 9;
+			if (at + n > b.length) {
+				n = b.length - at;
+			};
+			remove_bytes(&b, at, n);
+		};
+		let got: []size = [];
+		append(got, b.line_starts...)!;
+		defer free(got);
+		reindex(&b);
+		assert(len(got) == len(b.line_starts));
+		for (let i = 0z; i < len(got); i += 1) {
+			assert(got[i] == b.line_starts[i]);
+		};
+		// reads through the hint agree with the full copy
+		const all = to_bytes(&b);
+		defer free(all);
+		const k = (r / 13) % (b.length + 1);
+		if (k < b.length) {
+			assert(byte_at(&b, k) == all[k]);
+		};
+	};
 };
