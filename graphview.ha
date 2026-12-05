@@ -17,7 +17,7 @@ use syntax;
 use theme;
 
 def NLINES: size = 7;
-def MAX_FILES: size = 300;
+def MAX_FILES: size = 4000;
 def MAX_FILE_BYTES: size = 400000;
 def MIN_ZOOM: f32 = 0.02f32;
 def MAX_ZOOM: f32 = 2.5f32;
@@ -539,7 +539,7 @@ fn graph_build(a: *app) void = {
 	graph::place_new(&gv.g);
 	// Filters, folder layout; the link layout is settled before the first frame.
 	graph::refresh(&gv.g);
-	graph::step(&gv.g, 600);
+	graph::step_timed(&gv.g, 600, 150);
 	gv.built = true;
 	gv.autofit = true;
 	fit_camera(gv);
@@ -1573,7 +1573,7 @@ fn graph_frame(a: *app, full: *canvas, lay: layout, th: *theme::theme, now_ns: u
 	update_edit_size(a, dt);
 	let moving = false;
 	if (graph::moving(&gv.g)) {
-		graph::step(&gv.g, 2);
+		graph::step_timed(&gv.g, 2, 10);
 		moving = true;
 	};
 	if (gv.autofit && !gv.editing) {

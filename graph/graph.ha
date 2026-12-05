@@ -3,11 +3,13 @@
 use bytes;
 use paths;
 use math;
+use sort;
 use strings;
 use syntax;
+use time;
 
 // Limits that keep huge projects from freezing the editor.
-export def MAX_NODES: size = 700;
+export def MAX_NODES: size = 20000;
 def MAX_BODY_LINES: size = 4000;
 def MAX_HEADER_LINES: size = 8;
 
@@ -99,6 +101,16 @@ export type graph = struct {
 	by_folders: bool,
 	// Folder names of the file groups (index = source.group).
 	group_names: []str,
+	// Files that link to each other (with how many links), for the pull between frames.
+	pairs: []filepair,
+	// Frames ordered by their left edge; stays almost sorted between steps.
+	order: []size,
+};
+
+export type filepair = struct {
+	a: size,
+	b: size,
+	w: f32,
 };
 
 export fn new() graph = graph {
@@ -120,6 +132,8 @@ export fn new() graph = graph {
 	by_folders = true,
 	aspect = 1.6f32,
 	group_names = [],
+	pairs = [],
+	order = [],
 };
 
 fn free_source(s: *source) void = {
@@ -147,6 +161,8 @@ export fn finish(g: *graph) void = {
 		free_source(&g.files[i]);
 	};
 	free(g.files);
+	free(g.pairs);
+	free(g.order);
 };
 
 // ---- characters ----
@@ -1046,6 +1062,10 @@ export fn move_file(g: *graph, fi: size, dx: f32, dy: f32) void = {
 export fn place_new(g: *graph) void = {
 	let idx: []size = [];
 	defer free(idx);
+	let fresh: []bool = alloc([false...], len(g.files))!;
+	defer free(fresh);
+	let n_fresh = 0z;
+	let ext_sum = 0.0f32;
 	let placed_files = 0z;
 	for (let fi = 0z; fi < len(g.files); fi += 1) {
 		for (let i = 0z; i < len(g.nodes); i += 1) {
@@ -1089,7 +1109,6 @@ export fn place_new(g: *graph) void = {
 			continue;
 		};
 		pack(g, idx, 0.0f32, 0.0f32);
-		// Center the new frame on its spiral spot.
 		let x0 = 1.0e9f32;
 		let y0 = 1.0e9f32;
 		let x1 = -1.0e9f32;
@@ -1101,17 +1120,46 @@ export fn place_new(g: *graph) void = {
 			x1 = if (n.x + n.w / 2.0f32 > x1) n.x + n.w / 2.0f32 else x1;
 			y1 = if (n.y + n.h / 2.0f32 > y1) n.y + n.h / 2.0f32 else y1;
 		};
-		const ang = (placed_files: f32) * GOLDEN;
-		const r = 900.0f32 * math::sqrtf64((placed_files: f64) + 0.5f64): f32;
-		const dx = r * math::cosf64(ang: f64): f32 - (x0 + x1) / 2.0f32;
-		const dy = r * math::sinf64(ang: f64): f32 - (y0 + y1) / 2.0f32;
-		for (let k = 0z; k < len(idx); k += 1) {
-			g.nodes[idx[k]].x += dx;
-			g.nodes[idx[k]].y += dy;
+		// the frame is centred on its spiral spot below, once all sizes are known
+		g.files[fi].cx = (x0 + x1) / 2.0f32;
+		g.files[fi].cy = (y0 + y1) / 2.0f32;
+		fresh[fi] = true;
+		n_fresh += 1;
+		const w = x1 - x0 + 2.0f32 * FRAME_PAD;
+		const h = y1 - y0 + FRAME_TOP + FRAME_PAD;
+		ext_sum += if (w > h) w else h;
+	};
+	if (n_fresh == 0) {
+		return;
+	};
+	// Spiral spacing follows the size of the frames, so a big project doesn't start as one pile
+	// that the simulation then needs thousands of steps to pull apart.
+	let spacing = 1.15f32 * ext_sum / (n_fresh: f32) + FRAME_GAP;
+	if (spacing < 900.0f32) {
+		spacing = 900.0f32;
+	};
+	let dxs: []f32 = alloc([0.0f32...], len(g.files))!;
+	defer free(dxs);
+	let dys: []f32 = alloc([0.0f32...], len(g.files))!;
+	defer free(dys);
+	for (let fi = 0z; fi < len(g.files); fi += 1) {
+		if (!fresh[fi]) {
+			continue;
 		};
-		g.files[fi].cx = (x0 + x1) / 2.0f32 + dx;
-		g.files[fi].cy = (y0 + y1) / 2.0f32 + dy;
+		const ang = (placed_files: f32) * GOLDEN;
+		const r = spacing * math::sqrtf64((placed_files: f64) + 0.5f64): f32;
+		dxs[fi] = r * math::cosf64(ang: f64): f32 - g.files[fi].cx;
+		dys[fi] = r * math::sinf64(ang: f64): f32 - g.files[fi].cy;
+		g.files[fi].cx += dxs[fi];
+		g.files[fi].cy += dys[fi];
 		placed_files += 1;
+	};
+	for (let i = 0z; i < len(g.nodes); i += 1) {
+		const f = g.nodes[i].file;
+		if (fresh[f]) {
+			g.nodes[i].x += dxs[f];
+			g.nodes[i].y += dys[f];
+		};
 	};
 };
 
@@ -1182,20 +1230,6 @@ fn step_once(g: *graph, forces: bool) f32 = {
 		};
 	};
 
-	// Number of links between every pair of files.
-	let wt: []f32 = alloc([0.0f32...], nf * nf)!;
-	defer free(wt);
-	for (let e = 0z; e < len(g.edges); e += 1) {
-		const na = &g.nodes[g.edges[e].from];
-		const nb = &g.nodes[g.edges[e].to];
-		if (na.hidden || nb.hidden || na.file == nb.file) {
-			continue;
-		};
-		const lo = if (na.file < nb.file) na.file else nb.file;
-		const hi = if (na.file < nb.file) nb.file else na.file;
-		wt[lo * nf + hi] += 1.0f32;
-	};
-
 	let fx: []f32 = alloc([0.0f32...], nf)!;
 	defer free(fx);
 	let fy: []f32 = alloc([0.0f32...], nf)!;
@@ -1205,13 +1239,35 @@ fn step_once(g: *graph, forces: bool) f32 = {
 	let cy: []f32 = alloc([0.0f32...], nf)!;
 	defer free(cy);
 
-	for (let i = 0z; i < nf; i += 1) {
+	// Only frames that are close can overlap: sweep them by left edge instead of trying
+	// every pair. The order from the last step is nearly right, so insertion sort is cheap.
+	if (len(g.order) != nf) {
+		delete(g.order[..]);
+		for (let i = 0z; i < nf; i += 1) {
+			append(g.order, i)!;
+		};
+	};
+	for (let a = 1z; a < nf; a += 1) {
+		const k = g.order[a];
+		let b = a;
+		for (b > 0 && sweep_before(&vis, &bx0, k, g.order[b - 1])) {
+			g.order[b] = g.order[b - 1];
+			b -= 1;
+		};
+		g.order[b] = k;
+	};
+	for (let a = 0z; a < nf; a += 1) {
+		const i = g.order[a];
 		if (!vis[i]) {
 			continue;
 		};
-		for (let j = i + 1; j < nf; j += 1) {
+		for (let b = a + 1; b < nf; b += 1) {
+			const j = g.order[b];
 			if (!vis[j]) {
 				continue;
+			};
+			if (bx0[j] >= bx1[i] + FRAME_GAP) {
+				break;
 			};
 			const wi = bx1[i] - bx0[i];
 			const hi = by1[i] - by0[i];
@@ -1242,26 +1298,51 @@ fn step_once(g: *graph, forces: bool) f32 = {
 					cy[j] += s * sj;
 				};
 			};
-			const w = wt[i * nf + j];
-			if (forces && w > 0.0f32) {
-				// Linked files are pulled together until their frames are a little apart.
-				const d = math::sqrtf64((dx * dx + dy * dy): f64): f32;
-				const gapx = adx - (wi + wj) / 2.0f32;
-				const gapy = ady - (hi + hj) / 2.0f32;
-				const gap = if (gapx > gapy) gapx else gapy;
-				const rest = 2.0f32 * FRAME_GAP;
-				if (gap > rest) {
-					const k = 0.006f32 * math::sqrtf64(w: f64): f32 * (gap - rest);
-					fx[i] += dx / d * k;
-					fy[i] += dy / d * k;
-					fx[j] -= dx / d * k;
-					fy[j] -= dy / d * k;
-				};
+		};
+	};
+
+	if (forces) {
+		for (let p = 0z; p < len(g.pairs); p += 1) {
+			const i = g.pairs[p].a;
+			const j = g.pairs[p].b;
+			const w = g.pairs[p].w;
+			if (!vis[i] || !vis[j]) {
+				continue;
+			};
+			const wi = bx1[i] - bx0[i];
+			const hi = by1[i] - by0[i];
+			const wj = bx1[j] - bx0[j];
+			const hj = by1[j] - by0[j];
+			let dx = (bx0[j] + bx1[j]) / 2.0f32 - (bx0[i] + bx1[i]) / 2.0f32;
+			let dy = (by0[j] + by1[j]) / 2.0f32 - (by0[i] + by1[i]) / 2.0f32;
+			if (dx == 0.0f32 && dy == 0.0f32) {
+				dx = 1.0f32 + ((i + j) % 5): f32;
+				dy = 0.5f32;
+			};
+			const adx = if (dx < 0.0f32) -dx else dx;
+			const ady = if (dy < 0.0f32) -dy else dy;
+			// Linked files are pulled together until their frames are a little apart.
+			const d = math::sqrtf64((dx * dx + dy * dy): f64): f32;
+			const gapx = adx - (wi + wj) / 2.0f32;
+			const gapy = ady - (hi + hj) / 2.0f32;
+			const gap = if (gapx > gapy) gapx else gapy;
+			const rest = 2.0f32 * FRAME_GAP;
+			if (gap > rest) {
+				const k = 0.006f32 * math::sqrtf64(w: f64): f32 * (gap - rest);
+				fx[i] += dx / d * k;
+				fy[i] += dy / d * k;
+				fx[j] -= dx / d * k;
+				fy[j] -= dy / d * k;
 			};
 		};
 	};
 
-	// Everything is drawn gently to the middle.
+	// Everything is drawn gently to the middle. The cards move in one pass at the end:
+	// moving a file at a time would scan every card once per file.
+	let dxs: []f32 = alloc([0.0f32...], nf)!;
+	defer free(dxs);
+	let dys: []f32 = alloc([0.0f32...], nf)!;
+	defer free(dys);
 	let moved = 0.0f32;
 	let count = 0.0f32;
 	for (let i = 0z; i < nf; i += 1) {
@@ -1282,11 +1363,19 @@ fn step_once(g: *graph, forces: bool) f32 = {
 		const lim = 60.0f32;
 		mx = if (mx > lim) lim else if (mx < -lim) -lim else mx;
 		my = if (my > lim) lim else if (my < -lim) -lim else my;
-		if (mx != 0.0f32 || my != 0.0f32) {
-			move_file(g, i, mx, my);
-		};
+		dxs[i] = mx;
+		dys[i] = my;
 		moved += math::sqrtf64((mx * mx + my * my): f64): f32;
 		count += 1.0f32;
+	};
+	for (let i = 0z; i < nf; i += 1) {
+		g.files[i].cx += dxs[i];
+		g.files[i].cy += dys[i];
+	};
+	for (let i = 0z; i < len(g.nodes); i += 1) {
+		const f = g.nodes[i].file;
+		g.nodes[i].x += dxs[f];
+		g.nodes[i].y += dys[f];
 	};
 	if (count == 0.0f32) {
 		return 0.0f32;
@@ -1314,6 +1403,20 @@ export fn step(g: *graph, steps: size) f32 = {
 				step_once(g, false);
 			};
 			g.alpha = 0.0f32;
+			break;
+		};
+	};
+	return avg;
+};
+
+// Like step, but gives up after `ms` milliseconds: with thousands of frames a step is slow
+// and the window must keep answering. What is left runs on the next frames.
+export fn step_timed(g: *graph, steps: size, ms: i64) f32 = {
+	const t0 = time::now(time::clock::MONOTONIC);
+	let avg = 0.0f32;
+	for (let i = 0z; i < steps && g.alpha > 0.0f32; i += 1) {
+		avg = step(g, 1);
+		if (time::diff(t0, time::now(time::clock::MONOTONIC)) > ms * 1000000) {
 			break;
 		};
 	};
@@ -1349,15 +1452,31 @@ fn find_key(g: *graph, file: str, name: str) (size | void) = find_node(g, file, 
 // Packs the shown cards of every file again (the frame keeps its center), then arranges the files
 // according to the layout mode.
 fn relayout(g: *graph) void = {
-	let idx: []size = [];
-	defer free(idx);
-	for (let fi = 0z; fi < len(g.files); fi += 1) {
-		delete(idx[..]);
-		for (let k = 0z; k < len(g.nodes); k += 1) {
-			if (g.nodes[k].file == fi && !g.nodes[k].hidden) {
-				append(idx, k)!;
-			};
+	// nodes of every file gathered in one pass: a scan per file would be quadratic
+	const nfiles = len(g.files);
+	let counts: []size = alloc([0z...], nfiles + 1)!;
+	defer free(counts);
+	for (let k = 0z; k < len(g.nodes); k += 1) {
+		if (!g.nodes[k].hidden) {
+			counts[g.nodes[k].file + 1] += 1;
 		};
+	};
+	for (let f = 0z; f < nfiles; f += 1) {
+		counts[f + 1] += counts[f];
+	};
+	let flat: []size = if (counts[nfiles] == 0) [] else alloc([0z...], counts[nfiles])!;
+	defer free(flat);
+	let placed: []size = alloc([0z...], nfiles)!;
+	defer free(placed);
+	for (let k = 0z; k < len(g.nodes); k += 1) {
+		if (!g.nodes[k].hidden) {
+			const f = g.nodes[k].file;
+			flat[counts[f] + placed[f]] = k;
+			placed[f] += 1;
+		};
+	};
+	for (let fi = 0z; fi < nfiles; fi += 1) {
+		const idx = flat[counts[fi]..counts[fi + 1]];
 		if (len(idx) == 0) {
 			continue;
 		};
@@ -1385,6 +1504,55 @@ fn relayout(g: *graph) void = {
 		g.alpha = 0.0f32;
 	} else {
 		g.alpha = 1.0f32;
+	};
+};
+
+// Order for the sweep: shown frames by left edge, hidden ones last.
+fn sweep_before(vis: *[]bool, bx0: *[]f32, k: size, other: size) bool = {
+	if (vis[k] != vis[other]) {
+		return vis[k];
+	};
+	return vis[k] && bx0[other] > bx0[k];
+};
+
+fn cmp_key(a: const *opaque, b: const *opaque) int = {
+	const x = *(a: *u64);
+	const y = *(b: *u64);
+	return if (x < y) -1 else if (x > y) 1 else 0;
+};
+
+// Counts the links between every pair of files that are both shown.
+fn build_pairs(g: *graph) void = {
+	delete(g.pairs[..]);
+	const nf = len(g.files): u64;
+	let keys: []u64 = [];
+	defer free(keys);
+	for (let e = 0z; e < len(g.edges); e += 1) {
+		const na = &g.nodes[g.edges[e].from];
+		const nb = &g.nodes[g.edges[e].to];
+		if (na.hidden || nb.hidden || na.file == nb.file) {
+			continue;
+		};
+		const lo = if (na.file < nb.file) na.file else nb.file;
+		const hi = if (na.file < nb.file) nb.file else na.file;
+		append(keys, (lo: u64) * nf + (hi: u64))!;
+	};
+	if (len(keys) == 0) {
+		return;
+	};
+	sort::sort(keys, size(u64), &cmp_key)!;
+	let at = 0z;
+	for (at < len(keys)) {
+		let end = at;
+		for (end < len(keys) && keys[end] == keys[at]) {
+			end += 1;
+		};
+		append(g.pairs, filepair {
+			a = (keys[at] / nf): size,
+			b = (keys[at] % nf): size,
+			w = (end - at): f32,
+		})!;
+		at = end;
 	};
 };
 
@@ -1439,6 +1607,7 @@ fn recompute(g: *graph) void = {
 		nd.hidden = nd.off || (g.focused && level[i] > g.depth);
 	};
 	relayout(g);
+	build_pairs(g);
 };
 
 // Shows only the neighbourhood of one symbol (depth links away; dir as in the graph struct).
