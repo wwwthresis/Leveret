@@ -742,6 +742,111 @@ fn git_action(a: *app, act: action) void = {
 	};
 };
 
+// ---- the sidebar tab ----
+
+fn git_set_err(a: *app, msg: str) void = {
+	delete(a.u.git_err[..]);
+	append(a.u.git_err, strings::toutf8(msg)...)!;
+};
+
+fn git_commit(a: *app) void = {
+	const r = match (a.g.repo) {
+	case let r: *git::repo => yield r;
+	case null => return;
+	};
+	const msg = strings::trim(strings::fromutf8_unsafe(a.u.cmsg));
+	if (len(msg) == 0 || r.n_staged == 0) {
+		return;
+	};
+	match (git::commit_staged(r, msg)) {
+	case let e: str =>
+		git_set_err(a, e);
+		free(e);
+	case void =>
+		delete(a.u.cmsg[..]);
+		delete(a.u.git_err[..]);
+		a.u.cmsg_focus = false;
+		say(a, "Committed");
+	};
+	git_poke(a);
+};
+
+fn git_panel_action(a: *app, act: action) void = {
+	const r = match (a.g.repo) {
+	case let r: *git::repo => yield r;
+	case null => return;
+	};
+	switch (act) {
+	case action::GIT_COMMIT =>
+		git_commit(a);
+	case action::GIT_STAGE_ALL =>
+		if (!git::stage_all(r)) {
+			git_set_err(a, "git could not stage the changes");
+		};
+		git_poke(a);
+	case action::GIT_UNSTAGE_ALL =>
+		if (!git::unstage_all(r)) {
+			git_set_err(a, "git could not unstage the changes");
+		};
+		git_poke(a);
+	case action::GIT_STAGE_ONE, action::GIT_UNSTAGE_ONE =>
+		const c = match (change_at(r, a.u.picked)) {
+		case let c: *git::change => yield c;
+		case void => return;
+		};
+		const ok = if (act == action::GIT_STAGE_ONE) git::stage(r, c.path) else git::unstage(r, c.path);
+		if (!ok) {
+			git_set_err(a, "git could not do that");
+		};
+		git_poke(a);
+	case action::GIT_ROW =>
+		const c = match (change_at(r, a.u.picked)) {
+		case let c: *git::change => yield c;
+		case void => return;
+		};
+		if (strings::hassuffix(c.path, "/") || c.state == git::state::DELETED) {
+			return;
+		};
+		const p = fmt::asprintf("{}/{}", r.top, c.path)!;
+		defer free(p);
+		if (p != cur(a).path) {
+			load_document(a, p);
+		};
+	case => void;
+	};
+};
+
+// Keys while the message field has the keyboard. Returns false for keys that are not its own.
+fn git_msg_key(a: *app, k: key_event) bool = {
+	const ctrl = (k.mods & KMOD_CTRL) != 0;
+	const shift = (k.mods & KMOD_SHIFT) != 0;
+	if (k.key == SDLK_ESCAPE) {
+		a.u.cmsg_focus = false;
+	} else if (k.key == SDLK_RETURN) {
+		if (shift) {
+			ui_cmsg_insert(&a.u, strings::toutf8("\n"));
+		} else {
+			git_commit(a);
+		};
+	} else if (k.key == SDLK_BACKSPACE) {
+		ui_cmsg_backspace(&a.u);
+	} else if (ctrl && is_letter(k.key, SDLK_V)) {
+		match (sdl_get_clipboard_text()) {
+		case let p: *[*]u8 =>
+			let n = 0z;
+			for (p[n] != 0) {
+				n += 1;
+			};
+			ui_cmsg_insert(&a.u, p[0..n]);
+			sdl_free(p: *opaque);
+		case null => void;
+		};
+	} else {
+		return false;
+	};
+	return true;
+};
+
 // ---- drawing ----
 
 fn detab(s: str) str = {
@@ -879,7 +984,6 @@ fn draw_peek(a: *app, full: *canvas, th: *theme::theme) void = {
 	case git::edit::MODIFIED => yield 1;
 	case git::edit::DELETED => yield 2;
 	});
-	rrect(u, ren, px + 3.0f32 * s, py + 4.0f32 * s, w, ph, 10.0f32 * s, theme::rgb { r = 0, g = 0, b = 0 }, 0.28f32);
 	rrect(u, ren, px - 1.0f32, py - 1.0f32, w + 2.0f32, ph + 2.0f32, 10.0f32 * s, kc, 0.45f32);
 	rrect(u, ren, px, py, w, ph, 10.0f32 * s, panel_color(th, 0.10f32), 0.98f32);
 	// a click inside the panel must not reach the editor underneath

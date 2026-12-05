@@ -919,6 +919,24 @@ fn run_action(a: *app, act: action) void = {
 	switch (act) {
 	case action::SIDEBAR =>
 		a.u.sb_open = !a.u.sb_open;
+	case action::SB_FILES, action::SB_GIT =>
+		a.u.sb_mode = if (act == action::SB_GIT) 1u8 else 0u8;
+		a.u.tree_scroll = 0.0f32;
+		a.u.tree_scroll_cur = 0.0f32;
+	case action::GIT_PANEL =>
+		// the toolbar toggle: closes the tab when it is showing, opens it otherwise
+		if (a.u.sb_open && a.u.sb_mode == 1) {
+			a.u.sb_open = false;
+		} else {
+			a.u.sb_open = true;
+			a.u.sb_mode = 1u8;
+			a.u.tree_scroll = 0.0f32;
+			a.u.tree_scroll_cur = 0.0f32;
+		};
+	case action::GIT_MSG => void;
+	case action::GIT_COMMIT, action::GIT_ROW, action::GIT_STAGE_ONE, action::GIT_UNSTAGE_ONE,
+			action::GIT_STAGE_ALL, action::GIT_UNSTAGE_ALL =>
+		git_panel_action(a, act);
 	case action::NEW_FILE =>
 		prompt_new_file(a);
 	case action::GOTO_LINE =>
@@ -1284,6 +1302,9 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 	};
 	if (a.u.prompt) {
 		prompt_key(a, k);
+		return;
+	};
+	if (a.u.cmsg_focus && git_msg_key(a, k)) {
 		return;
 	};
 	if (a.u.find) {
@@ -1771,6 +1792,7 @@ export fn main() void = {
 					graph_down(&a, mxp, myp, m.clicks, m.button);
 				} else if (m.kind == 1 && m.button == 1) {
 					const act = ui_mouse_down(&a.u, mxp, myp);
+					a.u.cmsg_focus = act == action::GIT_MSG;
 					if (act == action::EDITOR) {
 						if (a.gv.active) {
 							graph_down(&a, mxp, myp, m.clicks, 1);
@@ -1792,6 +1814,8 @@ export fn main() void = {
 				a.quit_armed = false;
 				if (a.u.prompt) {
 					ui_prompt_insert(&a.u, t.text);
+				} else if (a.u.cmsg_focus) {
+					ui_cmsg_insert(&a.u, t.text);
 				} else if (a.u.find) {
 					ui_find_insert(&a.u, t.text);
 					if (in_query(&a)) {

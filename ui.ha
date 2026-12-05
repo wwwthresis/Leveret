@@ -22,6 +22,7 @@ type action = enum u8 {
 	NONE,
 	SIDEBAR,
 	MENU_FILE,
+	MENU_EDIT,
 	MENU_PROJECT,
 	NEW_FILE,
 	OPEN_FILE,
@@ -80,6 +81,16 @@ type action = enum u8 {
 	GIT_CLOSE,
 	GIT_STAGE_FILE,
 	GIT_UNSTAGE_FILE,
+	GIT_PANEL,
+	SB_FILES,
+	SB_GIT,
+	GIT_MSG,
+	GIT_COMMIT,
+	GIT_ROW,
+	GIT_STAGE_ONE,
+	GIT_UNSTAGE_ONE,
+	GIT_STAGE_ALL,
+	GIT_UNSTAGE_ALL,
 };
 
 type hit = struct {
@@ -113,7 +124,12 @@ const file_items: [_]item = [
 	item { label = "Reload from disk", hint = "Ctrl+Shift+R", act = action::RELOAD },
 	item { label = "Rename", hint = "F2", act = action::RENAME },
 	item { label = "Close tab", hint = "Ctrl+W", act = action::TAB_CLOSE_ACTIVE },
-	item { label = "Find…", hint = "Ctrl+F", act = action::FIND },
+];
+
+const edit_items: [_]item = [
+	item { label = "Undo", hint = "Ctrl+Z", act = action::UNDO },
+	item { label = "Redo", hint = "Ctrl+Y", act = action::REDO },
+	item { label = "Find and replace…", hint = "Ctrl+F", act = action::FIND },
 	item { label = "Go to line…", hint = "Ctrl+G", act = action::GOTO_LINE },
 	item { label = "Stage file", hint = "", act = action::GIT_STAGE_FILE },
 	item { label = "Unstage file", hint = "", act = action::GIT_UNSTAGE_FILE },
@@ -126,6 +142,8 @@ const project_items: [_]item = [
 	item { label = "Refresh tree", hint = "", act = action::REFRESH },
 	item { label = "Terminal", hint = "Ctrl+`", act = action::TERMINAL },
 	item { label = "Open in external terminal", hint = "", act = action::EXTERNAL_TERMINAL },
+	item { label = "Window opacity", hint = "", act = action::OPACITY },
+	item { label = "About Leveret", hint = "", act = action::ABOUT },
 ];
 
 // How many parts of the window the project panel may take.
@@ -160,6 +178,13 @@ type ui = struct {
 
 	// Project panel. Width is stored in "logical" pixels (without scale).
 	sb_open: bool,
+	// 0 shows the file tree, 1 the git tab.
+	sb_mode: u8,
+	// Commit message (UTF-8, may hold line breaks), whether the field has the keyboard,
+	// and git's last complaint.
+	cmsg: []u8,
+	cmsg_focus: bool,
+	git_err: []u8,
 	sb_target: f32,
 	sb_cur: f32,
 	dragging: bool,
@@ -184,7 +209,7 @@ type ui = struct {
 
 	// Dropdown menu: NONE, MENU_FILE or MENU_PROJECT.
 	menu: action,
-	menu_x: [2]f32,
+	menu_x: [3]f32,
 
 	// Input dialog.
 	prompt: bool,
@@ -249,6 +274,10 @@ fn ui_new() ui = {
 		mx = -1.0,
 		my = -1.0,
 		sb_open = true,
+		sb_mode = 0,
+		cmsg = [],
+		cmsg_focus = false,
+		git_err = [],
 		sb_target = SB_DEFAULT,
 		sb_cur = 0.0,
 		dragging = false,
@@ -266,7 +295,7 @@ fn ui_new() ui = {
 		tab_mod = [],
 		tab_active = 0,
 		menu = action::NONE,
-		menu_x = [0.0, 0.0],
+		menu_x = [0.0, 0.0, 0.0],
 		prompt = false,
 		prompt_kind = action::NONE,
 		prompt_title = "",
@@ -328,6 +357,8 @@ fn ui_finish(u: *ui) void = {
 	free(u.tab_mod);
 	free(u.verts);
 	free(u.prompt_text);
+	free(u.cmsg);
+	free(u.git_err);
 	free(u.find_text);
 	free(u.repl_text);
 	if (len(u.sel_path) > 0) {
@@ -422,6 +453,23 @@ fn ui_prompt_insert(u: *ui, s: []u8) void = {
 	};
 };
 
+fn ui_cmsg_insert(u: *ui, s: []u8) void = {
+	append(u.cmsg, s...)!;
+	delete(u.git_err[..]);
+};
+
+fn ui_cmsg_backspace(u: *ui) void = {
+	let n = len(u.cmsg);
+	if (n == 0) {
+		return;
+	};
+	n -= 1;
+	for (n > 0 && (u.cmsg[n] & 0xC0) == 0x80) {
+		n -= 1;
+	};
+	delete(u.cmsg[n..]);
+};
+
 fn ui_modal(u: *ui) bool = u.prompt || u.about;
 
 // ---- mouse ----
@@ -484,7 +532,7 @@ fn ui_mouse_down(u: *ui, x: f32, y: f32) action = {
 	case action::DISMISS =>
 		u.menu = action::NONE;
 		return action::NONE;
-	case action::MENU_FILE, action::MENU_PROJECT =>
+	case action::MENU_FILE, action::MENU_EDIT, action::MENU_PROJECT =>
 		if (u.menu == h.act) {
 			u.menu = action::NONE;
 		} else {
@@ -498,7 +546,8 @@ fn ui_mouse_down(u: *ui, x: f32, y: f32) action = {
 			ui_select(u, u.tr.entries[h.arg].path);
 		};
 		return action::TREE_ROW;
-	case action::TAB_SELECT, action::TAB_CLOSE, action::OPEN_RECENT =>
+	case action::TAB_SELECT, action::TAB_CLOSE, action::OPEN_RECENT,
+			action::GIT_ROW, action::GIT_STAGE_ONE, action::GIT_UNSTAGE_ONE =>
 		u.menu = action::NONE;
 		u.picked = h.arg;
 		return h.act;
@@ -567,6 +616,11 @@ fn rrect(u: *ui, ren: *opaque, x: f32, y: f32, w: f32, h: f32, r: f32, col: them
 	};
 	if (rad > h / 2.0f32) {
 		rad = h / 2.0f32;
+	};
+	// Corners are kept small on purpose; only real circles (radius is half the side) stay round.
+	const half = if (w < h) w / 2.0f32 else h / 2.0f32;
+	if (rad < half - 0.5f32) {
+		rad = rad * 0.3f32;
 	};
 	delete(u.verts[..]);
 	push_vertex(u, x + w / 2.0f32, y + h / 2.0f32, col, a);
@@ -797,15 +851,14 @@ fn tbutton(
 	const tw = text_w(u, cv, label);
 	const w = tw + 2.0f32 * pad + chev;
 	const k = hover_k(u, act, over(u, x, y, w, h));
-	let a = 0.10f32 * k;
-	if (active) {
-		a = 0.20f32;
-	} else {
-		a += 0.10f32 * k;
+	if (k > 0.01f32) {
+		fill(cv.ren, x, y, w, h, th.fg, 0.07f32 * k);
 	};
-	rrect(u, cv.ren, x, y, w, h, 8.0f32 * s, th.accent, a);
+	if (active) {
+		fill(cv.ren, x + 4.0f32 * s, y + h - 2.0f32 * s, w - 8.0f32 * s, 2.0f32 * s, th.accent, 1.0f32);
+	};
 	const ty = y + (h - cv.lh) / 2.0f32;
-	draw_text(u, cv, label, x + pad, ty, th.fg, 0.92f32);
+	draw_text(u, cv, label, x + pad, ty, if (active) th.accent else th.fg, 0.95f32);
 	if (menu) {
 		arrow(u, cv.ren, x + pad + tw + 8.0f32 * s, y + h / 2.0f32, 7.0f32 * s, true, th.fg, 0.7f32);
 	};
@@ -825,42 +878,37 @@ fn draw_toolbar(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	const by = (h - bh) / 2.0f32;
 	let x = 10.0f32 * s;
 
-	// Project panel button: three bars.
+	// Sidebar switch: three bars, flat.
 	const k = hover_k(u, action::SIDEBAR, over(u, x, by, bh, bh));
-	let sa = 0.10f32 * k + 0.10f32 * k;
-	if (u.sb_open) {
-		sa += 0.12f32;
+	if (k > 0.01f32) {
+		fill(ren, x, by, bh, bh, th.fg, 0.07f32 * k);
 	};
-	rrect(u, ren, x, by, bh, bh, 8.0f32 * s, th.accent, sa);
 	for (let i = 0; i < 3; i += 1) {
-		fill(ren, x + 8.0f32 * s, by + 9.0f32 * s + (i: f32) * 5.0f32 * s, bh - 16.0f32 * s, 2.0f32 * s, th.fg, 0.85f32);
+		fill(ren, x + 8.0f32 * s, by + 9.0f32 * s + (i: f32) * 5.0f32 * s, bh - 16.0f32 * s, 2.0f32 * s, if (u.sb_open) th.accent else th.fg, 0.85f32);
 	};
 	add_hit(u, action::SIDEBAR, 0, x, by, bh, bh);
-	x += bh + 10.0f32 * s;
+	x += bh + 8.0f32 * s;
 
 	u.menu_x[0] = x;
-	x += tbutton(u, cv, th, action::MENU_FILE, "File", x, by, bh, true, u.menu == action::MENU_FILE) + 4.0f32 * s;
+	x += tbutton(u, cv, th, action::MENU_FILE, "File", x, by, bh, false, u.menu == action::MENU_FILE);
 	u.menu_x[1] = x;
-	x += tbutton(u, cv, th, action::MENU_PROJECT, "Project", x, by, bh, true, u.menu == action::MENU_PROJECT) + 4.0f32 * s;
+	x += tbutton(u, cv, th, action::MENU_EDIT, "Edit", x, by, bh, false, u.menu == action::MENU_EDIT);
+	u.menu_x[2] = x;
+	x += tbutton(u, cv, th, action::MENU_PROJECT, "Project", x, by, bh, false, u.menu == action::MENU_PROJECT);
 
-	fill(ren, x + 4.0f32 * s, by + 5.0f32 * s, 1.0f32, bh - 10.0f32 * s, th.fg, 0.18f32);
-	x += 12.0f32 * s;
-	x += tbutton(u, cv, th, action::SAVE, "Save", x, by, bh, false, false) + 4.0f32 * s;
-	x += tbutton(u, cv, th, action::UNDO, "Undo", x, by, bh, false, false) + 4.0f32 * s;
-	x += tbutton(u, cv, th, action::REDO, "Redo", x, by, bh, false, false) + 4.0f32 * s;
-	x += tbutton(u, cv, th, action::FIND, "Find", x, by, bh, false, u.find) + 4.0f32 * s;
-	x += tbutton(u, cv, th, action::GRAPH, "Graph", x, by, bh, false, u.graph_on) + 4.0f32 * s;
-	x += tbutton(u, cv, th, action::TERMINAL, "Terminal", x, by, bh, false, u.term_on);
-
-	// Right to left: "About Leveret" and window opacity.
-	let r = cv.w - 10.0f32 * s;
-	const about_w = text_w(u, cv, "About Leveret") + 24.0f32 * s;
-	tbutton(u, cv, th, action::ABOUT, "About Leveret", r - about_w, by, bh, false, u.about);
-	r -= about_w + 4.0f32 * s;
-	const label = fmt::asprintf("Opacity {}%", u.opacity_pct)!;
-	defer free(label);
-	const ow = text_w(u, cv, label) + 24.0f32 * s;
-	tbutton(u, cv, th, action::OPACITY, label, r - ow, by, bh, false, false);
+	// Panels on the right, laid out right to left.
+	let r = cv.w - 8.0f32 * s;
+	const toggles: [_](str, action, bool) = [
+		("Git", action::GIT_PANEL, u.sb_open && u.sb_mode == 1),
+		("Terminal", action::TERMINAL, u.term_on),
+		("Graph", action::GRAPH, u.graph_on),
+		("Find", action::FIND, u.find),
+	];
+	for (let t .. toggles) {
+		const tw = text_w(u, cv, t.0) + 24.0f32 * s;
+		r -= tw;
+		tbutton(u, cv, th, t.1, t.0, r, by, bh, false, t.2);
+	};
 };
 
 fn name_of_file(path: str) str = {
@@ -982,7 +1030,6 @@ fn draw_sidebar(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	const sx = w - 3.0f32 * s;
 	const k = hover_k(u, action::SPLITTER, over(u, sx - 2.0f32 * s, top, 8.0f32 * s, bot - top) || u.dragging);
 	fill(ren, w - 1.0f32, top, 1.0f32, bot - top, th.accent, 0.15f32 + 0.5f32 * k);
-	fill(ren, w - 3.0f32 * s, top, 3.0f32 * s, bot - top, th.accent, 0.12f32 * k);
 
 	const clip = irect { x = 0, y = top: int, w = w: int, h = (bot - top): int };
 	sdl_set_render_clip_rect(ren, &clip);
@@ -1000,21 +1047,45 @@ fn draw_sidebar(u: *ui, cv: *canvas, th: *theme::theme) void = {
 		const bx = cx - bw / 2.0f32;
 		const by = top + 80.0f32 * s;
 		const hk = hover_k(u, action::OPEN_PROJECT, over(u, bx, by, bw, bh));
-		rrect(u, ren, bx, by, bw, bh, 9.0f32 * s, th.accent, 0.16f32 + 0.2f32 * hk);
+		fill(ren, bx, by, bw, bh, th.accent, 0.16f32 + 0.2f32 * hk);
 		draw_text(u, cv, label, bx + 14.0f32 * s, by + (bh - cv.lh) / 2.0f32, th.fg, 1.0f32);
 		add_hit(u, action::OPEN_PROJECT, 0, bx, by, bw, bh);
 		sdl_set_render_clip_rect(ren, null);
 		return;
 	};
 
-	// Header: project name and the "+ new file" button.
-	const pname = paths::basename(u.tr.root);
-	draw_text(u, cv, pname, 14.0f32 * s, top + (hh - cv.lh) / 2.0f32, th.accent, 1.0f32);
+	// Header: Files | Git switch, and the "+ new file" button on the Files side.
+	const tabs: [_](str, action, u8) = [
+		("Files", action::SB_FILES, 0u8),
+		("Git", action::SB_GIT, 1u8),
+	];
+	let tx = 6.0f32 * s;
+	for (let t .. tabs) {
+		const on = u.sb_mode == t.2;
+		const tw = text_w(u, cv, t.0) + 20.0f32 * s;
+		const tk = hover_k(u, t.1, over(u, tx, top, tw, hh));
+		if (tk > 0.01f32 && !on) {
+			fill(ren, tx, top, tw, hh, th.fg, 0.06f32 * tk);
+		};
+		draw_text(u, cv, t.0, tx + 10.0f32 * s, top + (hh - cv.lh) / 2.0f32, if (on) th.accent else th.fg, if (on) 1.0f32 else 0.8f32);
+		if (on) {
+			fill(ren, tx + 6.0f32 * s, top + hh - 2.0f32 * s, tw - 12.0f32 * s, 2.0f32 * s, th.accent, 1.0f32);
+		};
+		add_hit(u, t.1, 0, tx, top, tw, hh);
+		tx += tw;
+	};
+	fill(ren, 0.0, top + hh - 1.0f32, w - 3.0f32 * s, 1.0f32, th.fg, 0.1f32);
+	if (u.sb_mode == 1) {
+		draw_git_panel(u, cv, th, w, top + hh, bot);
+		sdl_set_render_clip_rect(ren, null);
+		add_hit(u, action::SPLITTER, 0, sx - 2.0f32 * s, top, 8.0f32 * s, bot - top);
+		return;
+	};
 	const pbx = w - 34.0f32 * s;
 	const pby = top + 6.0f32 * s;
 	const pbs = hh - 12.0f32 * s;
 	const pk = hover_k(u, action::NEW_FILE, over(u, pbx, pby, pbs, pbs));
-	rrect(u, ren, pbx, pby, pbs, pbs, 7.0f32 * s, th.accent, 0.08f32 + 0.22f32 * pk);
+	fill(ren, pbx, pby, pbs, pbs, th.fg, 0.04f32 + 0.1f32 * pk);
 	fill(ren, pbx + pbs / 2.0f32 - 5.0f32 * s, pby + pbs / 2.0f32 - 1.0f32 * s, 10.0f32 * s, 2.0f32 * s, th.fg, 0.9f32);
 	fill(ren, pbx + pbs / 2.0f32 - 1.0f32 * s, pby + pbs / 2.0f32 - 5.0f32 * s, 2.0f32 * s, 10.0f32 * s, th.fg, 0.9f32);
 	add_hit(u, action::NEW_FILE, 0, pbx, pby, pbs, pbs);
@@ -1062,7 +1133,7 @@ fn draw_sidebar(u: *ui, cv: *canvas, th: *theme::theme) void = {
 			rrect(u, ren, rx, y, rw, row_h, 6.0f32 * s, th.fg, 0.07f32);
 		};
 		if (is_cur) {
-			rrect(u, ren, rx, y, rw, row_h, 6.0f32 * s, th.accent, 0.14f32);
+			fill(ren, rx, y, rw, row_h, th.accent, 0.14f32);
 			fill(ren, rx, y + 4.0f32 * s, 3.0f32 * s, row_h - 8.0f32 * s, th.accent, 0.9f32);
 		};
 		const ix = 14.0f32 * s + (e.depth: f32) * 14.0f32 * s;
@@ -1130,9 +1201,12 @@ fn draw_menu(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	const ren = cv.ren;
 	let items: []item = file_items[..];
 	let mx = u.menu_x[0];
-	if (u.menu == action::MENU_PROJECT) {
-		items = project_items[..];
+	if (u.menu == action::MENU_EDIT) {
+		items = edit_items[..];
 		mx = u.menu_x[1];
+	} else if (u.menu == action::MENU_PROJECT) {
+		items = project_items[..];
+		mx = u.menu_x[2];
 	};
 	// Click outside the menu closes it.
 	add_hit(u, action::DISMISS, 0, 0.0, 0.0, cv.w, cv.h);
@@ -1156,22 +1230,23 @@ fn draw_menu(u: *ui, cv: *canvas, th: *theme::theme) void = {
 		};
 	};
 	const ih = 32.0f32 * s;
-	const top = TOOLBAR_H * s - 4.0f32 * s;
+	const top = TOOLBAR_H * s;
 	const h = ((len(items) + nrec): f32) * ih + sep + 12.0f32 * s;
-	rrect(u, ren, mx + 3.0f32 * s, top + 4.0f32 * s, w, h, 10.0f32 * s, theme::rgb { r = 0, g = 0, b = 0 }, 0.28f32);
-	rrect(u, ren, mx - 1.0f32, top - 1.0f32, w + 2.0f32, h + 2.0f32, 10.0f32 * s, th.accent, 0.35f32);
-	rrect(u, ren, mx, top, w, h, 10.0f32 * s, panel_color(th, 0.10f32), 0.98f32);
+	fill(ren, mx - 1.0f32, top - 1.0f32, w + 2.0f32, h + 2.0f32, th.accent, 0.3f32);
+	fill(ren, mx, top, w, h, panel_color(th, 0.10f32), 1.0f32);
 	const dim = mix(th.fg, th.bg, 0.45f32);
 	for (let i = 0z; i < len(items); i += 1) {
 		const y = top + 6.0f32 * s + (i: f32) * ih;
 		const hov = over(u, mx, y, w, ih);
 		if (hov) {
-			rrect(u, ren, mx + 5.0f32 * s, y, w - 10.0f32 * s, ih, 7.0f32 * s, th.accent, 0.22f32);
+			fill(ren, mx, y, w, ih, th.accent, 0.2f32);
 		};
 		const ty = y + (ih - cv.lh) / 2.0f32;
 		draw_text(u, cv, items[i].label, mx + 16.0f32 * s, ty, th.fg, 1.0f32);
-		const hw = text_w(u, cv, items[i].hint);
-		draw_text(u, cv, items[i].hint, mx + w - hw - 16.0f32 * s, ty, dim, 1.0f32);
+		const hint = if (items[i].act == action::OPACITY) fmt::asprintf("{}%", u.opacity_pct)! else strings::dup(items[i].hint)!;
+		defer free(hint);
+		const hw = text_w(u, cv, hint);
+		draw_text(u, cv, hint, mx + w - hw - 16.0f32 * s, ty, dim, 1.0f32);
 		add_hit(u, items[i].act, 0, mx + 4.0f32 * s, y, w - 8.0f32 * s, ih);
 	};
 	if (nrec > 0) {
@@ -1182,7 +1257,7 @@ fn draw_menu(u: *ui, cv: *canvas, th: *theme::theme) void = {
 		const y = top + 6.0f32 * s + ((len(items) + i): f32) * ih + sep;
 		const hov = over(u, mx, y, w, ih);
 		if (hov) {
-			rrect(u, ren, mx + 5.0f32 * s, y, w - 10.0f32 * s, ih, 7.0f32 * s, th.accent, 0.22f32);
+			fill(ren, mx, y, w, ih, th.accent, 0.2f32);
 		};
 		const ty = y + (ih - cv.lh) / 2.0f32;
 		draw_text(u, cv, name_of_file(u.recent[i]), mx + 16.0f32 * s, ty, th.fg, 1.0f32);
@@ -1303,7 +1378,6 @@ fn draw_toast(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	const h = cv.lh + 16.0f32 * s;
 	const x = (cv.w - w) / 2.0f32;
 	const y = cv.h - STATUS_H * s - h - 18.0f32 * s - (1.0f32 - a) * 8.0f32 * s;
-	rrect(u, cv.ren, x, y, w, h, 12.0f32 * s, theme::rgb { r = 0, g = 0, b = 0 }, 0.25f32 * a);
 	rrect(u, cv.ren, x, y - 2.0f32 * s, w, h, 12.0f32 * s, panel_color(th, 0.14f32), 0.97f32 * a);
 	draw_text(u, cv, u.toast, x + 18.0f32 * s, y - 2.0f32 * s + 8.0f32 * s, th.fg, a);
 };
@@ -1331,7 +1405,6 @@ fn draw_prompt(u: *ui, cv: *canvas, th: *theme::theme, idle_ms: u64) void = {
 	const bx = (cv.w - bw) / 2.0f32;
 	const by = cv.h * 0.28f32 + (1.0f32 - k) * 16.0f32 * s;
 	add_hit(u, action::NONE, 0, bx, by, bw, bh);
-	rrect(u, ren, bx + 3.0f32 * s, by + 6.0f32 * s, bw, bh, 14.0f32 * s, theme::rgb { r = 0, g = 0, b = 0 }, 0.3f32 * k);
 	rrect(u, ren, bx - 1.5f32 * s, by - 1.5f32 * s, bw + 3.0f32 * s, bh + 3.0f32 * s, 15.0f32 * s, th.accent, 0.45f32 * k);
 	rrect(u, ren, bx, by, bw, bh, 14.0f32 * s, panel_color(th, 0.08f32), k);
 	draw_text(u, cv, u.prompt_title, bx + 22.0f32 * s, by + 14.0f32 * s, th.accent, k);
@@ -1388,7 +1461,6 @@ fn draw_about(u: *ui, cv: *canvas, th: *theme::theme, mascot: nullable *opaque, 
 	const bh = top_block + step * 0.85f32 * 8.0f32 + cv.lh * 2.2f32;
 	const bx = (cv.w - bw) / 2.0f32;
 	const by = (cv.h - bh) / 2.0f32 + (1.0f32 - k) * 20.0f32 * s;
-	rrect(u, ren, bx + 3.0f32 * s, by + 7.0f32 * s, bw, bh, 18.0f32 * s, theme::rgb { r = 0, g = 0, b = 0 }, 0.3f32 * k);
 	rrect(u, ren, bx - 1.5f32 * s, by - 1.5f32 * s, bw + 3.0f32 * s, bh + 3.0f32 * s, 19.0f32 * s, th.accent, 0.45f32 * k);
 	rrect(u, ren, bx, by, bw, bh, 18.0f32 * s, panel_color(th, 0.08f32), k);
 
@@ -1635,7 +1707,6 @@ fn draw_find(u: *ui, cv: *canvas, th: *theme::theme, idle_ms: u64) void = {
 	};
 	const x = u.ed_x + u.ed_w - w - 14.0f32 * s;
 	const y = u.ed_y + 10.0f32 * s - (1.0f32 - k) * 14.0f32 * s;
-	rrect(u, ren, x + 2.0f32 * s, y + 5.0f32 * s, w, h, 12.0f32 * s, theme::rgb { r = 0, g = 0, b = 0 }, 0.28f32 * k);
 	rrect(u, ren, x - 1.0f32 * s, y - 1.0f32 * s, w + 2.0f32 * s, h + 2.0f32 * s, 13.0f32 * s, th.accent, 0.4f32 * k);
 	rrect(u, ren, x, y, w, h, 12.0f32 * s, panel_color(th, 0.10f32), 0.98f32 * k);
 	add_hit(u, action::NONE, 0, x, y, w, h);
