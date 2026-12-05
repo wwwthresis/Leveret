@@ -179,7 +179,7 @@ fn client_of(a: *app, lang: str) (*lclient | void) = {
 // Hare files are served by our own analyzer unless a server is configured for them.
 fn builtin(a: *app) bool = {
 	const l = &a.l;
-	if (!l.on || !strings::hassuffix(cur(a).path, ".ha")) return false;
+	if (!l.on || huge(cur(a)) || !strings::hassuffix(cur(a).path, ".ha")) return false;
 	for (let o .. l.overrides) if (o.lang == "hare") return false;
 	return true;
 };
@@ -195,7 +195,7 @@ fn intel_root(a: *app) str = {
 
 fn lsp_for_doc(a: *app) (*lclient | void) = {
 	const d = cur(a);
-	if (len(d.path) == 0) return;
+	if (len(d.path) == 0 || huge(d)) return;
 	const lang = lsp::language_id(d.path);
 	if (len(lang) == 0) return;
 	return client_of(a, lang);

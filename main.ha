@@ -125,6 +125,12 @@ def ZOOM_MIN: f32 = 10.0;
 def ZOOM_MAX: f32 = 64.0;
 
 // One open tab. Path is full or "" (untitled), owned.
+// Past this size the background helpers (language server, git marks, crash backups) are left
+// out: each of them wants a copy of the whole text after every edit.
+def HUGE_FILE: size = 8 * 1024 * 1024;
+
+fn huge(d: *doc) bool = d.pic != null || d.ed.buf.length > HUGE_FILE;
+
 type doc = struct {
 	ed: editor::editor,
 	path: str,
@@ -137,6 +143,8 @@ type doc = struct {
 	// Edit counter at the last backup write, valid while `backed` is set.
 	backup_serial: u64,
 	backed: bool,
+	// Set for picture files: the tab shows the image and the editor stays empty.
+	pic: nullable *picview,
 };
 
 fn new_doc(e: editor::editor, path: str) doc = doc {
@@ -147,6 +155,7 @@ fn new_doc(e: editor::editor, path: str) doc = doc {
 	overwrite_armed = false,
 	backup_serial = 0,
 	backed = false,
+	pic = if (is_image(path)) pic_new(path) else null,
 };
 
 // Hare has no closures, so action handlers receive *app.
@@ -207,6 +216,15 @@ fn set_str(dst: *str, value: str) void = {
 fn set_path(a: *app, p: str) void = {
 	set_str(&cur(a).path, p);
 	cur(a).disk = stamp_of(p);
+	match (cur(a).pic) {
+	case let pv: *picview =>
+		pic_free(pv);
+		cur(a).pic = null;
+	case null => void;
+	};
+	if (is_image(p)) {
+		cur(a).pic = pic_new(p);
+	};
 	a.u.file_path = cur(a).path;
 	view_set_lang(&a.v, cur(a).path);
 };
@@ -328,6 +346,11 @@ fn close_tab(a: *app, i: size) void = {
 	lsp_closed(a, a.docs[i].path);
 	git_closed(a, a.docs[i].path);
 	editor::finish(&a.docs[i].ed);
+	match (a.docs[i].pic) {
+	case let pv: *picview =>
+		pic_free(pv);
+	case null => void;
+	};
 	if (len(a.docs[i].path) > 0) {
 		session::backup_remove(a.docs[i].path);
 		free(a.docs[i].path);
@@ -615,6 +638,10 @@ fn prompt_save_as(a: *app) void = {
 
 fn do_save(a: *app) void = {
 	const d = cur(a);
+	if (d.pic != null) {
+		say(a, "Pictures are view-only");
+		return;
+	};
 	if (len(d.path) == 0) {
 		prompt_save_as(a);
 		return;
@@ -643,6 +670,10 @@ fn backup_docs(a: *app) void = {
 	for (let i = 0z; i < len(a.docs); i += 1) {
 		const d = &a.docs[i];
 		if (len(d.path) == 0) {
+			continue;
+		};
+		if (huge(d)) {
+			// a copy of every edit of a huge file would stall typing
 			continue;
 		};
 		if (!d.ed.modified) {
@@ -695,6 +726,14 @@ fn reload_doc(a: *app, i: size) void = {
 	const d = &a.docs[i];
 	if (len(d.path) == 0) {
 		return;
+	};
+	match (d.pic) {
+	case let pv: *picview =>
+		// decoded again on the next frame
+		pic_unload(pv);
+		d.disk = stamp_of(d.path);
+		return;
+	case null => void;
 	};
 	const data = match (read_file(d.path)) {
 	case let b: []u8 =>
@@ -1193,6 +1232,12 @@ fn editor_click(a: *app, x: f32, y: f32, clicks: u8) void = {
 	greet_dismiss(&a.greet);
 	a.term.focus = false;
 	a.quit_armed = false;
+	match (cur(a).pic) {
+	case let pv: *picview =>
+		pic_down(pv, x, y, clicks);
+		return;
+	case null => void;
+	};
 	const pos = view_hit(&a.v, &a.ecv, &cur(a).ed, x, y);
 	lsp_comp_close(a);
 	lsp_hover_clear(a);
@@ -1411,6 +1456,19 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 			if (edits || (!ctrl && k.key != SDLK_F1 && k.key != SDLK_F2)) {
 				return;
 			};
+		};
+	};
+	if (cur(a).pic != null && !a.gv.active) {
+		if (pic_key(a, cur(a).pic as *picview, k)) {
+			return;
+		};
+		// no text here: only shortcuts that do not edit remain
+		const edits = ctrl && (is_letter(k.key, SDLK_Z) || is_letter(k.key, SDLK_Y) || is_letter(k.key, SDLK_X)
+			|| is_letter(k.key, SDLK_V) || is_letter(k.key, SDLK_D) || is_letter(k.key, SDLK_H)
+			|| is_letter(k.key, SDLK_A) || is_letter(k.key, SDLK_G) || is_letter(k.key, SDLK_F)
+			|| k.key == SDLK_SLASH);
+		if (edits || (!ctrl && k.key != SDLK_F1 && k.key != SDLK_F2)) {
+			return;
 		};
 	};
 	if (k.key == SDLK_F1) {
@@ -1774,6 +1832,8 @@ export fn main() void = {
 					tpanel_wheel(&a.term, w.dy);
 				} else if (a.gv.active && a.u.mx > a.u.sb_cur && !ui_modal(&a.u)) {
 					graph_wheel(&a, w.dy, (sdl_get_mod_state() & KMOD_CTRL) != 0);
+				} else if (cur(&a).pic != null && a.u.mx > a.u.sb_cur && !ui_modal(&a.u)) {
+					pic_wheel(&a, cur(&a).pic as *picview, w.dy);
 				} else if ((sdl_get_mod_state() & KMOD_CTRL) != 0 && a.u.mx > a.u.sb_cur) {
 					if (w.dy > 0.0f32) {
 						zoom_by(&a, ZOOM_STEP);
@@ -1800,6 +1860,11 @@ export fn main() void = {
 					if (a.gv.drag != drag_kind::NONE) {
 						graph_move(&a, mxp, myp);
 					};
+					match (cur(&a).pic) {
+					case let pv: *picview =>
+						pic_move(pv, mxp, myp);
+					case null => void;
+					};
 					if (a.dragging_text) {
 						const pos = view_hit(&a.v, &a.ecv, &cur(&a).ed, mxp, myp);
 						editor::set_cursor(&cur(&a).ed, pos, true);
@@ -1825,6 +1890,11 @@ export fn main() void = {
 					tpanel_up(&a.term);
 					ui_mouse_up(&a.u);
 					a.dragging_text = false;
+					match (cur(&a).pic) {
+					case let pv: *picview =>
+						pv.drag = false;
+					case null => void;
+					};
 					graph_up(&a);
 				};
 			case let t: text_event =>
@@ -1842,6 +1912,9 @@ export fn main() void = {
 					};
 				} else if (a.term.open && a.term.focus) {
 					tpanel_text(&a.term, t.text);
+				} else if (cur(&a).pic != null && !a.gv.active) {
+					// nothing to type into on a picture
+					void;
 				} else if (!a.u.about && (!a.gv.active || a.gv.editing)) {
 					lsp_hover_clear(&a);
 					type_text(&a, t.text);
@@ -1920,7 +1993,7 @@ export fn main() void = {
 
 		// Data for the status bar.
 		a.u.file_path = cur(&a).path;
-		a.u.lang_name = syntax::name(a.v.lang);
+		a.u.lang_name = if (cur(&a).pic != null) "Image" else syntax::name(a.v.lang);
 		a.u.modified = cur(&a).ed.modified;
 		a.u.crlf = cur(&a).ed.crlf;
 		delete(a.u.tab_paths[..]);
@@ -1989,6 +2062,9 @@ export fn main() void = {
 		};
 		if (a.gv.active) {
 			p = graph_frame(&a, &full, lay, &a.th, now_ns, idle, dt);
+		} else if (cur(&a).pic != null) {
+			pic_draw(&a, cur(&a).pic as *picview);
+			p = pace { animating = false, wake_ms = 0 };
 		} else {
 			p = view_frame(&a.v, &ecv, &cur(&a).ed, &a.th, now_ns, idle);
 			if (a.greet.sticky && (len(a.docs) > 1 || len(cur(&a).path) > 0 || cur(&a).ed.buf.length > 0)) {

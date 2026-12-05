@@ -337,7 +337,7 @@ fn git_tick(a: *app) bool = {
 			gd.inrepo = false;
 		};
 	};
-	if (!gd.inrepo) {
+	if (!gd.inrepo || huge(d)) {
 		publish_changes(a, null);
 		return false;
 	};

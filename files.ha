@@ -145,7 +145,7 @@ fn same_stamp(x: stamp, y: stamp) bool =
 
 // Opens the editor for path.
 fn open_editor(path: str) (editor::editor | void) = {
-	if (path == "" || !os::exists(path)) {
+	if (path == "" || !os::exists(path) || is_image(path)) {
 		return editor::new(buffer::new());
 	};
 	const data = match (read_file(path)) {

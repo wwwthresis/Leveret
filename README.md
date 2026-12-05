@@ -42,6 +42,11 @@ You can edit code right inside those cards, and the change lands in the real fil
   language-aware comment toggle, duplicate line, move lines, block indent.
 - Text zoom (`Ctrl` `+` / `-` / `0` or `Ctrl` + wheel), mouse selection with double and triple click.
 - Unsaved-change protection for tabs and for quitting.
+- Big files: the line index is updated per edit, so typing stays instant in files of 100 MB and more;
+  very long lines (minified code) are shown cut at 4000 bytes. Above 8 MB the language server, git
+  marks and crash backups are switched off for that file, because each of them copies the whole text.
+- Pictures (PNG, JPEG, GIF, BMP, WebP, QOI, TGA, ICO) open as an image tab, not as text: wheel to zoom,
+  drag to move, `0` fit, `1` 100%, double click toggles.
 
 ### Code graph
 Press **Ctrl+Shift+G** (or the **Graph** button) to turn the project into a map.
@@ -110,7 +115,8 @@ lsp.c = off
 
 ## Install
 
-Requirements: [Hare](https://harelang.org/installation/) 0.26, SDL3 and SDL3_ttf.
+Requirements: [Hare](https://harelang.org/installation/) 0.26, SDL3, SDL3_ttf and SDL3_image
+(`sdl3`, `sdl3_ttf`, `sdl3_image` on Arch).
 
 ```sh
 git clone https://github.com/wwwthresis/Leveret
@@ -186,7 +192,8 @@ Inside the graph: `Space` focus, `1` `2` `3` depth, `D` direction, `T` tests, `K
 
 ## Limits of the graph
 
-Up to 300 files, 700 symbols, files up to 400 KB. Links are found by name (a symbol mentioned in code,
+Up to 4000 files, 20000 symbols, files up to 400 KB. Past a few hundred files the folder layout is the
+one to use: the force layout of thousands of frames is slow and only runs for a short time slice per frame. Links are found by name (a symbol mentioned in code,
 not in comments or strings), so same-named symbols in different files may be linked together.
 Web endpoints and routes are not detected yet.
 
@@ -196,6 +203,7 @@ Web endpoints and routes are not detected yet.
 main.ha, ui.ha, view.ha   window, input, rendering of the editor
 graphview.ha              the graph canvas (GUI)
 gitui.ha                  git marks, peek and blame in the editor (GUI)
+picview.ha                image tabs (GUI)
 graph/                    graph model, layout, focus and filters (no GUI)
 editor/, buffer/          text editing core
 syntax/                   table-driven lexer
