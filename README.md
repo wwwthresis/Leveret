@@ -71,6 +71,10 @@ Press **Ctrl+Shift+G** (or the **Graph** button) to turn the project into a map.
 </div>
 
 ### Terminal
+<div align="center">
+<img src="docs/screenshots/terminal.jpg" alt="The built-in terminal under the editor" width="820">
+</div>
+
 `Ctrl+\`` (or the **Terminal** button) slides up a real shell on a pseudo-terminal. It runs your `$SHELL`
 as an interactive shell, so your rc files apply and `fastfetch`, prompts and aliases look like they do
 in your own terminal. 256 colors and truecolor, scrollback (wheel or `Shift+PgUp/PgDn`), selection with
@@ -80,6 +84,10 @@ first of kitty, foot, alacritty, wezterm, ghostty, gnome-terminal, konsole and f
 
 ### Git
 Open a folder that is a repository and git shows up everywhere without a plugin:
+
+<div align="center">
+<img src="docs/screenshots/git.jpg" alt="The Git tab: commit message, staged files, blame on the current line" width="820">
+</div>
 
 - **Tree.** Names are colored by state (modified, staged, new, deleted, conflict) with a letter on the right; a folder takes the strongest state of what is inside and shows a dot. Ignored files fade out.
 - **Gutter.** Green, amber and red bars mark added, changed and removed lines against `HEAD`, and they follow the buffer as you type, saved or not. A block that is already staged is drawn as an outline.
