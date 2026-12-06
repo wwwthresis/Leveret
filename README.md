@@ -40,6 +40,11 @@ You can edit code right inside those cards, and the change lands in the real fil
   JSON, TOML/INI, YAML, Shell, Lua, SQL, HTML/XML, CSS and Markdown.
 - Auto-indent, auto-closing brackets and quotes, matching-bracket highlight,
   language-aware comment toggle, duplicate line, move lines, block indent.
+- Quick open (`Ctrl+P`): fuzzy search over every file of the project. Search in project (`Ctrl+Shift+F`)
+  lists the matching lines, and a result opens at its line. Smart case, 500 results at most, files over 1 MB are skipped.
+- Split editor (`Ctrl+\`): two panes side by side, each with its own file, scroll and cursor; click a pane or press `F6`
+  to move the focus, and the tabs change what the focused pane shows.
+- Themes: built-in ones and your own theme files, see [Themes](#themes).
 - Text zoom (`Ctrl` `+` / `-` / `0` or `Ctrl` + wheel), mouse selection with double and triple click.
 - Unsaved-change protection for tabs and for quitting.
 - Big files: the line index is updated per edit, so typing stays instant in files of 100 MB and more;
@@ -123,15 +128,19 @@ lsp.c = off
 
 ## Install
 
-Requirements: [Hare](https://harelang.org/installation/) 0.26, SDL3, SDL3_ttf and SDL3_image
-(`sdl3`, `sdl3_ttf`, `sdl3_image` on Arch).
+Requirements: [Hare](https://harelang.org/installation/) 0.26.3, SDL3, SDL3_ttf and SDL3_image.
+Arch Linux is the main target:
 
 ```sh
+sudo pacman -S --needed hare sdl3 sdl3_ttf sdl3_image
 git clone https://github.com/wwwthresis/Leveret
-cd leveret
-./build.sh          # builds ./leveret
-./install.sh        # optional: installs to ~/.local (no root needed)
+cd Leveret
+./install.sh        # builds and installs to ~/.local (no root needed)
 ```
+
+`./build.sh` alone just builds `./leveret`. There is a `PKGBUILD` in [`packaging/arch`](packaging/arch),
+and [`docs/install.md`](docs/install.md) lists the package names for Fedora, Debian/Ubuntu and openSUSE,
+plus `PREFIX`, `DESTDIR` and `--uninstall` for the installer.
 
 Run it:
 
@@ -153,7 +162,7 @@ tab_width = 4        # columns per tab stop
 indent = auto        # auto, tab, or a number of spaces; used when the file shows no style
 opacity = 92
 restore_session = true
-theme = auto         # auto (Hearth in winter), hearth, default
+theme = auto         # auto (Hearth in winter, else the system scheme), default, or a theme name
 lsp = on             # language servers; lsp.<language> = command overrides one
 git = on             # git marks, peek and status; git.blame = off hides the blame text
 ```
@@ -170,6 +179,30 @@ default to tabs. Environment variables override the file:
 Open tabs, the project and the recent list are kept in `~/.local/state/leveret`. Unsaved edits are
 backed up there while you work and offered back after a crash.
 
+### Themes
+
+Pick one from **Project → Choose theme…** (it previews as you move, and the choice is written to
+the config), or set `theme = <name>`. Built in: `default` (follows the Caelestia scheme live),
+`hearth`, `light`, `nord`, `gruvbox`, `solarized` and `dracula`.
+
+Your own themes are files named `~/.config/leveret/themes/<name>.theme`. They reload as soon
+as you save them. `base` starts from another theme, so a file only lists what it changes:
+
+```ini
+# ~/.config/leveret/themes/mine.theme
+base = nord
+accent = ff9e64
+selection = 3b4261
+syntax.keyword = bb9af7
+syntax.comment = 565f89
+```
+
+Colors are six hex digits (a leading `#` is fine). Keys: `bg`, `fg`, `accent`, `selection`, and
+`syntax.<kind>` for `plain`, `keyword`, `type`, `function`, `string`, `escape`, `number`,
+`comment`, `constant`, `operator`, `attribute` and `key`. Anything left out comes from the base,
+or from the stock dark/light palette picked by the brightness of `bg`. A built-in name wins
+over a file with the same name.
+
 Hearth is a warm dark theme (amber, pine and cranberry), picked automatically from December to
 February. In the code graph it turns the links into a string of lights and frosts the cards that
 are out of focus. On start Leveret greets you by name with a scene for the season and the hour;
@@ -185,6 +218,9 @@ are out of focus. On start Leveret greets you by name with a scene for the seaso
 | New / close / switch tab | `Ctrl+T` / `Ctrl+W` / `Ctrl+Tab` |
 | Find / replace | `Ctrl+F` / `Ctrl+H` |
 | Go to line | `Ctrl+G` |
+| Quick open file | `Ctrl+P` |
+| Search in project | `Ctrl+Shift+F` |
+| Split editor / switch pane | `Ctrl+\` / `F6` |
 | Next / previous git change | `F7` / `Shift+F7` |
 | Comment line or selection | `Ctrl+/` |
 | Duplicate line | `Ctrl+D` |
@@ -215,26 +251,27 @@ picview.ha                image tabs (GUI)
 graph/                    graph model, layout, focus and filters (no GUI)
 editor/, buffer/          text editing core
 syntax/                   table-driven lexer
-search/, paths/, tree/    find, path helpers, project tree
+search/, fuzzy/           find in text, fuzzy matching for pick lists
+paths/, tree/, project/   path helpers, project tree, file list and project search
 config/, session/         config file, saved session, recent files, backups
 term/, json/, lsp/        pty and terminal emulator, JSON, language server client
 intel/, git/              Hare analyzer; git status, diff, blame and staging (no GUI)
 theme/, anim/             colors and animation
-packaging/, tools/        desktop files, icon generator
+packaging/, tools/        desktop file, PKGBUILD, icon generator
 ```
 
 The editing core and the graph model do not depend on SDL, so they can be tested on their own:
 
 ```sh
-hare test ./buffer ./editor ./graph ./syntax ./search ./config ./session ./json ./intel
+hare test ./buffer ./editor ./graph ./syntax ./search ./config ./session ./json ./intel ./theme ./fuzzy ./project
 hare test ./git
 hare test -lc ./term ./lsp   # libc for the pty and pipes
 ```
 
 ## Roadmap
 
-- [ ] Fuzzy file open (`Ctrl+P`) and a command palette
-- [ ] Project-wide search and replace
+- [ ] Command palette
+- [ ] Project-wide replace, resizable split panes
 - [ ] Build and run panel with clickable errors
 - [ ] LSP: rename, references, code actions, signature help
 - [ ] Git status
