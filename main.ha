@@ -200,6 +200,14 @@ type app = struct {
 	last_input: u64,
 	// Editor canvas of the last frame (for mouse hit-testing).
 	ecv: canvas,
+	// The whole editor area; with a split `ecv` is the half that has the focus.
+	earea: canvas,
+	// Split editor: a.v and a.active are always the focused pane, the other one lives here.
+	split: bool,
+	v2: view,
+	other: size,
+	// The focused pane is the right one.
+	right: bool,
 	dragging_text: bool,
 	cursors: [12]nullable *opaque,
 	cursor_kind: u32,
@@ -265,7 +273,11 @@ fn zoom_to(a: *app, pt: f32) void = {
 		a.v.target_y *= k;
 		a.v.scroll_x *= k;
 		a.v.target_x *= k;
-		view_invalidate(&a.v);
+		a.v2.scroll_y *= k;
+		a.v2.target_y *= k;
+		a.v2.scroll_x *= k;
+		a.v2.target_x *= k;
+		invalidate_views(a);
 		const msg = fmt::asprintf("Text size {}%", ((p / font_pt * 100.0f32 + 0.5f32): int))!;
 		defer free(msg);
 		say(a, msg);
@@ -298,6 +310,87 @@ fn find_doc(a: *app, path: str) size = {
 };
 
 // Makes tab i the current one.
+fn invalidate_views(a: *app) void = {
+	view_invalidate(&a.v);
+	view_invalidate(&a.v2);
+};
+
+// ---- split editor ----
+
+// Two panes show the editor area side by side; clicking a pane (or F6) moves the focus, and
+// tabs then change what the focused pane shows.
+fn split_live(a: *app) bool = a.split && !a.gv.active && a.other < len(a.docs);
+
+fn pane_canvas(a: *app, right: bool) canvas = {
+	let c = a.earea;
+	const gap = 2.0f32 * a.scale;
+	const half = (a.earea.w - gap) / 2.0f32;
+	c.w = half;
+	if (right) {
+		c.ox = a.earea.ox + half + gap;
+	};
+	return c;
+};
+
+// Gives the focus to the other pane: views and documents trade places so the rest of the
+// editor keeps working on a.v / a.active.
+fn swap_panes(a: *app) void = {
+	const t = a.v;
+	a.v = a.v2;
+	a.v2 = t;
+	// only the focused view carries the mascot
+	a.v.mascot = a.v2.mascot;
+	a.v.mascot_aspect = a.v2.mascot_aspect;
+	a.v.mascot_k = a.v2.mascot_k;
+	a.v2.mascot = null;
+	const d = a.active;
+	a.active = a.other;
+	a.other = d;
+	a.right = !a.right;
+	a.close_armed = len(a.docs);
+	a.quit_armed = false;
+	lsp_comp_close(a);
+	lsp_hover_clear(a);
+	a.u.file_path = cur(a).path;
+	if (len(cur(a).path) > 0) {
+		ui_select(&a.u, cur(a).path);
+	};
+	if (split_live(a)) {
+		a.ecv = pane_canvas(a, a.right);
+	};
+};
+
+fn split_toggle(a: *app) void = {
+	if (a.gv.active) {
+		return;
+	};
+	if (a.split) {
+		a.split = false;
+		if (a.right) {
+			a.right = false;
+		};
+		view_invalidate(&a.v2);
+		say(a, "Split closed");
+		return;
+	};
+	// the new pane starts on the same file and takes the focus
+	a.split = true;
+	a.other = a.active;
+	a.right = false;
+	view_reset(&a.v2);
+	view_set_lang(&a.v2, cur(a).path);
+	swap_panes(a);
+};
+
+// A click or the wheel at x belongs to the pane not in focus.
+fn in_other_pane(a: *app, x: f32) bool = {
+	if (!split_live(a)) {
+		return false;
+	};
+	const mid = a.earea.ox + a.earea.w / 2.0f32;
+	return (x >= mid) != a.right;
+};
+
 fn switch_tab(a: *app, i: size) void = {
 	if (i >= len(a.docs)) {
 		return;
@@ -361,6 +454,14 @@ fn close_tab(a: *app, i: size) void = {
 		free(a.docs[i].path);
 	};
 	delete(a.docs[i]);
+	if (a.split) {
+		if (a.other == i) {
+			a.split = false;
+			a.right = false;
+		} else if (a.other > i) {
+			a.other -= 1;
+		};
+	};
 	if (len(a.docs) == 0) {
 		append(a.docs, new_doc(editor::new(buffer::new()), ""))!;
 	};
@@ -872,7 +973,7 @@ fn list_preview(a: *app) void = {
 		const dir = config::themes_dir();
 		defer free(dir);
 		if (theme::select(&a.th, name, dir)) {
-			view_invalidate(&a.v);
+			invalidate_views(a);
 		};
 	case void => void;
 	};
@@ -907,7 +1008,7 @@ fn list_confirm(a: *app) void = {
 			say(a, "Could not load that theme");
 			return;
 		};
-		view_invalidate(&a.v);
+		invalidate_views(a);
 		if (config::save_theme(pick)) {
 			const msg = fmt::asprintf("Theme: {}", pick)!;
 			defer free(msg);
@@ -938,7 +1039,7 @@ fn prompt_cancel(a: *app) void = {
 		const dir = config::themes_dir();
 		defer free(dir);
 		theme::select(&a.th, a.theme_was, dir);
-		view_invalidate(&a.v);
+		invalidate_views(a);
 		free(a.theme_was);
 		a.theme_was = "";
 	};
@@ -1203,6 +1304,8 @@ fn run_action(a: *app, act: action) void = {
 		open_theme_list(a);
 	case action::QUICK_OPEN =>
 		open_quick(a);
+	case action::SPLIT =>
+		split_toggle(a);
 	case action::SEARCH =>
 		ui_open_prompt(&a.u, action::SEARCH, "Search in project",
 			"Case is ignored unless the text has capitals", "");
@@ -1686,6 +1789,10 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 		run_action(a, action::GOTO_LINE);
 	} else if (ctrl && shift && is_letter(k.key, SDLK_F)) {
 		run_action(a, action::SEARCH);
+	} else if (ctrl && k.key == SDLK_BACKSLASH) {
+		split_toggle(a);
+	} else if (k.key == SDLK_F6 && split_live(a)) {
+		swap_panes(a);
 	} else if (ctrl && is_letter(k.key, SDLK_P)) {
 		run_action(a, action::QUICK_OPEN);
 	} else if ((k.mods & KMOD_ALT) != 0 && (k.key == SDLK_UP || k.key == SDLK_DOWN)) {
@@ -1903,6 +2010,11 @@ export fn main() void = {
 		quit_armed = false,
 		last_input = sdl_get_ticks(),
 		ecv = page0,
+		earea = page0,
+		split = false,
+		v2 = view_new(),
+		other = 0,
+		right = false,
 		dragging_text = false,
 		cursors = [null...],
 		cursor_kind = 0,
@@ -2024,7 +2136,11 @@ export fn main() void = {
 						zoom_by(&a, -ZOOM_STEP);
 					};
 				} else if (!ui_wheel(&a.u, w.dy, lh)) {
-					view_wheel(&a.v, w.dx, w.dy, lh);
+					if (in_other_pane(&a, a.u.mx)) {
+						view_wheel(&a.v2, w.dx, w.dy, lh);
+					} else {
+						view_wheel(&a.v, w.dx, w.dy, lh);
+					};
 				};
 			case let m: mouse_event =>
 				const mxp = m.x * ratio;
@@ -2064,6 +2180,9 @@ export fn main() void = {
 						if (a.gv.active) {
 							graph_down(&a, mxp, myp, m.clicks, 1);
 						} else {
+							if (in_other_pane(&a, mxp)) {
+								swap_panes(&a);
+							};
 							editor_click(&a, mxp, myp, m.clicks);
 						};
 					} else {
@@ -2132,7 +2251,7 @@ export fn main() void = {
 				backup_docs(&a);
 			};
 			if (theme::poll(&a.th)) {
-				view_invalidate(&a.v);
+				invalidate_views(&a);
 			};
 			const ns = sdl_get_window_display_scale(win);
 			if (ns >= 0.5f32 && ns != a.scale) {
@@ -2160,7 +2279,7 @@ export fn main() void = {
 					case null => void;
 					};
 					a.scale = ns;
-					view_invalidate(&a.v);
+					invalidate_views(&a);
 					ui_flush(&a.u);
 				case null => void;
 				};
@@ -2234,7 +2353,8 @@ export fn main() void = {
 		sdl_render_clear(ren);
 
 		const idle = sdl_get_ticks() - a.last_input;
-		a.ecv = ecv;
+		a.earea = ecv;
+		a.ecv = if (split_live(&a)) pane_canvas(&a, a.right) else ecv;
 		if (a.u.find) {
 			if (a.fs_serial != cur(&a).ed.last.serial || a.fs_cur != cur(&a).ed.cur || a.fs_anchor != cur(&a).ed.anchor || a.fs_sig != query_sig(a.u.find_text)) {
 				find_update_counts(&a);
@@ -2250,11 +2370,23 @@ export fn main() void = {
 			pic_draw(&a, cur(&a).pic as *picview);
 			p = pace { animating = false, wake_ms = 0 };
 		} else {
-			p = view_frame(&a.v, &ecv, &cur(&a).ed, &a.th, now_ns, idle);
+			p = view_frame(&a.v, &a.ecv, &cur(&a).ed, &a.th, now_ns, idle);
+			if (split_live(&a)) {
+				let ocv = pane_canvas(&a, !a.right);
+				const q = view_frame(&a.v2, &ocv, &a.docs[a.other].ed, &a.th, now_ns, idle);
+				// the pane without focus is dimmed a little, the divider is a thin line
+				fill(ren, ocv.ox, ocv.oy, ocv.w, ocv.h, a.th.bg, 0.3f32);
+				const mid = if (a.right) ocv.ox + ocv.w else a.ecv.ox + a.ecv.w;
+				fill(ren, mid, ecv.oy, 2.0f32 * a.scale, ecv.h, mix(a.th.bg, a.th.fg, 0.25f32), 1.0f32);
+				p.animating = p.animating || q.animating;
+				if (q.wake_ms != 0 && (p.wake_ms == 0 || q.wake_ms < p.wake_ms)) {
+					p.wake_ms = q.wake_ms;
+				};
+			};
 			if (a.greet.sticky && (len(a.docs) > 1 || len(cur(&a).path) > 0 || cur(&a).ed.buf.length > 0)) {
 				greet_dismiss(&a.greet);
 			};
-			if (greet_draw(&a.greet, &a.u, &ecv, &a.th)) {
+			if (greet_draw(&a.greet, &a.u, &a.ecv, &a.th)) {
 				p.animating = true;
 			};
 		};
@@ -2305,6 +2437,7 @@ export fn main() void = {
 	gview_finish(&a.gv);
 	ui_finish(&a.u);
 	view_finish(&a.v);
+	view_finish(&a.v2);
 	ttf_close_font(a.efont);
 	ttf_close_font(a.font);
 	for (let i = 0z; i < len(a.docs); i += 1) {

@@ -98,6 +98,7 @@ type action = enum u8 {
 	LIST_ROW,
 	SEARCH,
 	SEARCH_HIT,
+	SPLIT,
 };
 
 type hit = struct {
@@ -138,6 +139,7 @@ const edit_items: [_]item = [
 	item { label = "Redo", hint = "Ctrl+Y", act = action::REDO },
 	item { label = "Find and replace…", hint = "Ctrl+F", act = action::FIND },
 	item { label = "Go to line…", hint = "Ctrl+G", act = action::GOTO_LINE },
+	item { label = "Split editor", hint = "Ctrl+\\", act = action::SPLIT },
 	item { label = "Search in project…", hint = "Ctrl+Shift+F", act = action::SEARCH },
 	item { label = "Stage file", hint = "", act = action::GIT_STAGE_FILE },
 	item { label = "Unstage file", hint = "", act = action::GIT_UNSTAGE_FILE },
