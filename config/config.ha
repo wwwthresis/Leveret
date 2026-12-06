@@ -131,6 +131,85 @@ export fn load() config = {
 	return c;
 };
 
+// The config text with `theme = name`: the existing line is replaced, or one is added at the end.
+// Everything else (other settings, comments) stays as it was.
+export fn with_theme(src: str, name: str) str = {
+	let out: []u8 = [];
+	let rest = src;
+	let found = false;
+	for (len(rest) > 0) {
+		const (head, tail) = strings::cut(rest, "\n");
+		rest = tail;
+		const (k, _) = strings::cut(strings::trim(head), "=");
+		if (!found && !strings::hasprefix(strings::trim(head), "#") && strings::trim(k) == "theme") {
+			append(out, strings::toutf8("theme = ")...)!;
+			append(out, strings::toutf8(name)...)!;
+			found = true;
+		} else {
+			append(out, strings::toutf8(head)...)!;
+		};
+		if (len(rest) > 0 || strings::hassuffix(src, "\n")) {
+			append(out, '\n')!;
+		};
+	};
+	if (!found) {
+		if (len(out) > 0 && out[len(out) - 1] != '\n') {
+			append(out, '\n')!;
+		};
+		append(out, strings::toutf8("theme = ")...)!;
+		append(out, strings::toutf8(name)...)!;
+		append(out, '\n')!;
+	};
+	return strings::fromutf8_unsafe(out);
+};
+
+// Writes the chosen theme into the config file so it is used next time too.
+export fn save_theme(name: str) bool = {
+	const dir = config_dir();
+	defer free(dir);
+	if (len(dir) == 0) {
+		return false;
+	};
+	const path = fmt::asprintf("{}/config", dir)!;
+	defer free(path);
+	let old: []u8 = [];
+	match (os::open(path)) {
+	case let f: io::file =>
+		match (io::drain(f)) {
+		case let d: []u8 =>
+			old = d;
+		case io::error => void;
+		};
+		io::close(f)!;
+	case fs::error => void;
+	};
+	defer free(old);
+	const text = match (strings::fromutf8(old)) {
+	case let s: str =>
+		yield s;
+	case =>
+		return false;
+	};
+	const next = with_theme(text, name);
+	defer free(next);
+	match (os::mkdir(dir, 0o755)) {
+	case => void;
+	};
+	const f = match (os::create(path, 0o644, fs::flag::WRONLY | fs::flag::TRUNC)) {
+	case let f: io::file =>
+		yield f;
+	case fs::error =>
+		return false;
+	};
+	defer io::close(f)!;
+	match (io::write(f, strings::toutf8(next))) {
+	case io::error =>
+		return false;
+	case size =>
+		return true;
+	};
+};
+
 export fn parse(c: *config, src: str) void = {
 	let rest = src;
 	let n = 0z;
@@ -322,4 +401,16 @@ fn set(c: *config, key: str, val: str) bool = {
 	parse(&c, "theme = ../x\ntheme = .hidden\ntheme =");
 	assert(c.theme == "nord");
 	assert(len(c.problems) == 3);
+};
+
+@test fn theme_line_is_replaced_or_added() void = {
+	const a = with_theme("font_size = 16\ntheme = auto\nopacity = 90\n", "nord");
+	defer free(a);
+	assert(a == "font_size = 16\ntheme = nord\nopacity = 90\n");
+	const b = with_theme("# theme = x\nfont_size = 16", "dracula");
+	defer free(b);
+	assert(b == "# theme = x\nfont_size = 16\ntheme = dracula\n");
+	const c = with_theme("", "light");
+	defer free(c);
+	assert(c == "theme = light\n");
 };

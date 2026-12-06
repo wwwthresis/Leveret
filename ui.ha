@@ -3,6 +3,7 @@
 
 use anim;
 use fmt;
+use fuzzy;
 use git;
 use paths;
 use strings;
@@ -92,6 +93,9 @@ type action = enum u8 {
 	GIT_UNSTAGE_ONE,
 	GIT_STAGE_ALL,
 	GIT_UNSTAGE_ALL,
+	THEME,
+	QUICK_OPEN,
+	LIST_ROW,
 };
 
 type hit = struct {
@@ -143,6 +147,8 @@ const project_items: [_]item = [
 	item { label = "Refresh tree", hint = "", act = action::REFRESH },
 	item { label = "Terminal", hint = "Ctrl+`", act = action::TERMINAL },
 	item { label = "Open in external terminal", hint = "", act = action::EXTERNAL_TERMINAL },
+	item { label = "Quick open…", hint = "Ctrl+P", act = action::QUICK_OPEN },
+	item { label = "Choose theme…", hint = "", act = action::THEME },
 	item { label = "Window opacity", hint = "", act = action::OPACITY },
 	item { label = "About Leveret", hint = "", act = action::ABOUT },
 ];
@@ -221,6 +227,13 @@ type ui = struct {
 	// Shown as dots and wiped on close (passphrases).
 	prompt_secret: bool,
 	prompt_k: f32,
+	// A prompt with a list under the field: the entries, the ones matching the text (best first),
+	// the highlighted row and the first row shown.
+	list_on: bool,
+	list_items: []str,
+	list_hits: []size,
+	list_sel: size,
+	list_top: size,
 
 	// Find bar (not modal: the editor stays visible and keeps its selection).
 	find: bool,
@@ -306,6 +319,11 @@ fn ui_new() ui = {
 		prompt_text = [],
 		prompt_secret = false,
 		prompt_k = 0.0,
+		list_on = false,
+		list_items = [],
+		list_hits = [],
+		list_sel = 0,
+		list_top = 0,
 		find = false,
 		find_text = [],
 		repl_text = [],
@@ -361,6 +379,7 @@ fn ui_finish(u: *ui) void = {
 	free(u.tab_mod);
 	free(u.verts);
 	free(u.prompt_text);
+	free_list(u);
 	free(u.cmsg);
 	free(u.git_err);
 	free(u.find_text);
@@ -421,9 +440,72 @@ fn ui_open_prompt(u: *ui, kind: action, title: str, hint: str, initial: str) voi
 	u.menu = action::NONE;
 };
 
+// Opens a prompt that picks from a list; takes the items. Typing filters them.
+fn ui_open_list(u: *ui, kind: action, title: str, hint: str, items: []str) void = {
+	ui_open_prompt(u, kind, title, hint, "");
+	free_list(u);
+	u.list_on = true;
+	u.list_items = items;
+	ui_list_refilter(u);
+};
+
+fn free_list(u: *ui) void = {
+	for (let i = 0z; i < len(u.list_items); i += 1) {
+		free(u.list_items[i]);
+	};
+	free(u.list_items);
+	u.list_items = [];
+	free(u.list_hits);
+	u.list_hits = [];
+	u.list_on = false;
+	u.list_sel = 0;
+	u.list_top = 0;
+};
+
+def LIST_ROWS: size = 10;
+def LIST_MAX: size = 200;
+
+fn ui_list_refilter(u: *ui) void = {
+	free(u.list_hits);
+	u.list_hits = fuzzy::rank(ui_prompt_str(u), u.list_items, LIST_MAX);
+	u.list_sel = 0;
+	u.list_top = 0;
+};
+
+// Moves the highlight by delta rows, staying inside the list and scrolling to keep it visible.
+fn ui_list_move(u: *ui, delta: int) void = {
+	const n = len(u.list_hits);
+	if (n == 0) {
+		return;
+	};
+	let at = u.list_sel: int + delta;
+	if (at < 0) {
+		at = 0;
+	};
+	if (at > (n: int) - 1) {
+		at = (n: int) - 1;
+	};
+	u.list_sel = at: size;
+	if (u.list_sel < u.list_top) {
+		u.list_top = u.list_sel;
+	};
+	if (u.list_sel >= u.list_top + LIST_ROWS) {
+		u.list_top = u.list_sel + 1 - LIST_ROWS;
+	};
+};
+
+// The entry under the highlight.
+fn ui_list_current(u: *ui) (str | void) = {
+	if (u.list_sel >= len(u.list_hits)) {
+		return void;
+	};
+	return u.list_items[u.list_hits[u.list_sel]];
+};
+
 fn ui_close_prompt(u: *ui) void = {
 	u.prompt = false;
 	u.prompt_kind = action::NONE;
+	free_list(u);
 	if (u.prompt_secret) {
 		for (let i = 0z; i < len(u.prompt_text); i += 1) {
 			u.prompt_text[i] = 0;
@@ -454,6 +536,9 @@ fn ui_prompt_backspace(u: *ui) void = {
 		n -= 1;
 	};
 	delete(u.prompt_text[n..]);
+	if (u.list_on) {
+		ui_list_refilter(u);
+	};
 };
 
 // One dot per character, so a secret never reaches the text cache.
@@ -473,6 +558,9 @@ fn ui_prompt_insert(u: *ui, s: []u8) void = {
 		if (s[i] != 10 && s[i] != 13) {
 			append(u.prompt_text, s[i])!;
 		};
+	};
+	if (u.list_on) {
+		ui_list_refilter(u);
 	};
 };
 
@@ -1424,9 +1512,18 @@ fn draw_prompt(u: *ui, cv: *canvas, th: *theme::theme, idle_ms: u64) void = {
 	if (bw > cv.w - 40.0f32 * s) {
 		bw = cv.w - 40.0f32 * s;
 	};
-	const bh = 70.0f32 * s + cv.lh * 3.4f32;
+	const rowh = cv.lh * 1.55f32;
+	let rows = 0z;
+	if (u.list_on) {
+		rows = if (len(u.list_hits) < LIST_ROWS) len(u.list_hits) else LIST_ROWS;
+		if (rows == 0) {
+			rows = 1;
+		};
+	};
+	const bh = if (u.list_on) 104.0f32 * s + (rows: f32) * rowh
+		else 70.0f32 * s + cv.lh * 3.4f32;
 	const bx = (cv.w - bw) / 2.0f32;
-	const by = cv.h * 0.28f32 + (1.0f32 - k) * 16.0f32 * s;
+	const by = cv.h * (if (u.list_on) 0.16f32 else 0.28f32) + (1.0f32 - k) * 16.0f32 * s;
 	add_hit(u, action::NONE, 0, bx, by, bw, bh);
 	rrect(u, ren, bx - 1.5f32 * s, by - 1.5f32 * s, bw + 3.0f32 * s, bh + 3.0f32 * s, 15.0f32 * s, th.accent, 0.45f32 * k);
 	rrect(u, ren, bx, by, bw, bh, 14.0f32 * s, panel_color(th, 0.08f32), k);
@@ -1457,8 +1554,46 @@ fn draw_prompt(u: *ui, cv: *canvas, th: *theme::theme, idle_ms: u64) void = {
 	sdl_set_render_clip_rect(ren, null);
 
 	const dim = mix(th.fg, th.bg, 0.4f32);
+	if (u.list_on) {
+		draw_list(u, cv, th, bx, fy + fh + 8.0f32 * s, bw, rowh, rows, k);
+		return;
+	};
 	draw_text(u, cv, u.prompt_hint, bx + 22.0f32 * s, fy + fh + 10.0f32 * s, dim, k);
 	draw_text(u, cv, "Enter — confirm   Esc — cancel", bx + 22.0f32 * s, fy + fh + 10.0f32 * s + cv.lh * 1.25f32, dim, k);
+};
+
+// The rows under the field of a list prompt: file name first, its folder dimmed after it.
+fn draw_list(u: *ui, cv: *canvas, th: *theme::theme, bx: f32, y0: f32, bw: f32, rowh: f32, rows: size, k: f32) void = {
+	const s = cv.scale;
+	const dim = mix(th.fg, th.bg, 0.45f32);
+	if (len(u.list_hits) == 0) {
+		draw_text(u, cv, "No matches", bx + 22.0f32 * s, y0 + (rowh - cv.lh) / 2.0f32, dim, k);
+		return;
+	};
+	const clip = irect { x = bx: int, y = y0: int, w = bw: int, h = (rowh * (rows: f32)): int };
+	sdl_set_render_clip_rect(cv.ren, &clip);
+	for (let r = 0z; r < rows; r += 1) {
+		const at = u.list_top + r;
+		if (at >= len(u.list_hits)) {
+			break;
+		};
+		const item = u.list_items[u.list_hits[at]];
+		const y = y0 + (r: f32) * rowh;
+		const hov = over(u, bx + 8.0f32 * s, y, bw - 16.0f32 * s, rowh);
+		if (at == u.list_sel) {
+			fill(cv.ren, bx + 8.0f32 * s, y, bw - 16.0f32 * s, rowh, th.accent, 0.28f32 * k);
+		} else if (hov) {
+			fill(cv.ren, bx + 8.0f32 * s, y, bw - 16.0f32 * s, rowh, th.accent, 0.12f32 * k);
+		};
+		const ty = y + (rowh - cv.lh) / 2.0f32;
+		const name = paths::basename(item);
+		const nw = draw_text(u, cv, name, bx + 22.0f32 * s, ty, th.fg, k);
+		if (strings::contains(item, "/")) {
+			draw_text(u, cv, paths::dirname(item), bx + 22.0f32 * s + nw + 12.0f32 * s, ty, dim, k);
+		};
+		add_hit(u, action::LIST_ROW, at, bx + 8.0f32 * s, y, bw - 16.0f32 * s, rowh);
+	};
+	sdl_set_render_clip_rect(cv.ren, null);
 };
 
 fn draw_about(u: *ui, cv: *canvas, th: *theme::theme, mascot: nullable *opaque, aspect: f32) void = {

@@ -9,6 +9,7 @@ use bytes;
 use paths;
 use search;
 use term;
+use project;
 use theme;
 use mood;
 use session;
@@ -169,6 +170,8 @@ type app = struct {
 	// What the dialog is about (rename): the source path. Owned by app.
 	target: str,
 	th: theme::theme,
+	// Theme in use when the chooser opened, to put it back on cancel. Owned; "" when closed.
+	theme_was: str,
 	v: view,
 	u: ui,
 	win: *opaque,
@@ -809,8 +812,104 @@ fn create_empty_file(a: *app, full: str) bool = {
 	return write_file(full, []);
 };
 
+// ---- pick lists: theme chooser, quick open ----
+
+fn open_theme_list(a: *app) void = {
+	const dir = config::themes_dir();
+	defer free(dir);
+	free(a.theme_was);
+	a.theme_was = strings::dup(a.th.name)!;
+	ui_open_list(&a.u, action::THEME, "Theme", "", theme::names(dir));
+	// start on the theme in use
+	for (let i = 0z; i < len(a.u.list_hits); i += 1) {
+		if (a.u.list_items[a.u.list_hits[i]] == a.th.name) {
+			ui_list_move(&a.u, i: int);
+			break;
+		};
+	};
+};
+
+fn open_quick(a: *app) void = {
+	if (len(a.root) == 0) {
+		say(a, "Open a folder first");
+		return;
+	};
+	ui_open_list(&a.u, action::QUICK_OPEN, "Quick open", "", project::files(a.root, 20000));
+};
+
+// Shows the highlighted theme right away.
+fn list_preview(a: *app) void = {
+	if (a.u.prompt_kind != action::THEME) {
+		return;
+	};
+	match (ui_list_current(&a.u)) {
+	case let name: str =>
+		const dir = config::themes_dir();
+		defer free(dir);
+		if (theme::select(&a.th, name, dir)) {
+			view_invalidate(&a.v);
+		};
+	case void => void;
+	};
+};
+
+// Enter or a click on a row.
+fn list_confirm(a: *app) void = {
+	const kind = a.u.prompt_kind;
+	const pick = match (ui_list_current(&a.u)) {
+	case let p: str =>
+		yield strings::dup(p)!;
+	case void =>
+		prompt_cancel(a);
+		return;
+	};
+	defer free(pick);
+	ui_close_prompt(&a.u);
+	switch (kind) {
+	case action::THEME =>
+		free(a.theme_was);
+		a.theme_was = "";
+		const dir = config::themes_dir();
+		defer free(dir);
+		if (!theme::select(&a.th, pick, dir)) {
+			say(a, "Could not load that theme");
+			return;
+		};
+		view_invalidate(&a.v);
+		if (config::save_theme(pick)) {
+			const msg = fmt::asprintf("Theme: {}", pick)!;
+			defer free(msg);
+			say(a, msg);
+		} else {
+			say(a, "Theme applied, but the config file could not be updated");
+		};
+	case action::QUICK_OPEN =>
+		const full = paths::resolve(a.root, pick);
+		defer free(full);
+		drop_path(a, full);
+	case => void;
+	};
+};
+
+// Esc or a click outside: closes the dialog; a theme under preview goes back.
+fn prompt_cancel(a: *app) void = {
+	if (a.u.prompt_kind == action::THEME && len(a.theme_was) > 0) {
+		const dir = config::themes_dir();
+		defer free(dir);
+		theme::select(&a.th, a.theme_was, dir);
+		view_invalidate(&a.v);
+		free(a.theme_was);
+		a.theme_was = "";
+	};
+	ui_close_prompt(&a.u);
+};
+
 // Dialog confirmation (Enter).
 fn confirm_prompt(a: *app) void = {
+	if (a.u.list_on) {
+		list_confirm(a);
+		return;
+	};
 	const kind = a.u.prompt_kind;
 	// no trimming for a passphrase: spaces can be part of it
 	const raw = if (kind == action::GIT_PASS)
@@ -1049,7 +1148,15 @@ fn run_action(a: *app, act: action) void = {
 	case action::CLOSE_ABOUT =>
 		a.u.about = false;
 	case action::PROMPT_CANCEL =>
-		ui_close_prompt(&a.u);
+		prompt_cancel(a);
+	case action::THEME =>
+		open_theme_list(a);
+	case action::QUICK_OPEN =>
+		open_quick(a);
+	case action::LIST_ROW =>
+		a.u.list_sel = a.u.picked;
+		list_preview(a);
+		confirm_prompt(a);
 	case action::TREE_ROW =>
 		tree_click(a);
 	case action::TAB_SELECT =>
@@ -1295,11 +1402,18 @@ fn apply_cursor(a: *app, kind: u32) void = {
 fn prompt_key(a: *app, k: key_event) void = {
 	const ctrl = (k.mods & KMOD_CTRL) != 0;
 	if (k.key == SDLK_ESCAPE) {
-		ui_close_prompt(&a.u);
+		prompt_cancel(a);
 	} else if (k.key == SDLK_RETURN) {
 		confirm_prompt(a);
+	} else if (a.u.list_on && (k.key == SDLK_UP || k.key == SDLK_DOWN
+			|| k.key == SDLK_PAGEUP || k.key == SDLK_PAGEDOWN)) {
+		const step = if (k.key == SDLK_UP) -1 else if (k.key == SDLK_DOWN) 1
+			else if (k.key == SDLK_PAGEUP) -(LIST_ROWS: int) else (LIST_ROWS: int);
+		ui_list_move(&a.u, step);
+		list_preview(a);
 	} else if (k.key == SDLK_BACKSPACE) {
 		ui_prompt_backspace(&a.u);
+		list_preview(a);
 	} else if (ctrl && is_letter(k.key, SDLK_V)) {
 		match (sdl_get_clipboard_text()) {
 		case let p: *[*]u8 =>
@@ -1308,6 +1422,7 @@ fn prompt_key(a: *app, k: key_event) void = {
 				n += 1;
 			};
 			ui_prompt_insert(&a.u, p[0..n]);
+			list_preview(a);
 			sdl_free(p: *opaque);
 		case null => void;
 		};
@@ -1516,6 +1631,8 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 		editor::duplicate(ted(a));
 	} else if (ctrl && is_letter(k.key, SDLK_G)) {
 		run_action(a, action::GOTO_LINE);
+	} else if (ctrl && is_letter(k.key, SDLK_P)) {
+		run_action(a, action::QUICK_OPEN);
 	} else if ((k.mods & KMOD_ALT) != 0 && (k.key == SDLK_UP || k.key == SDLK_DOWN)) {
 		editor::move_lines(ted(a), k.key == SDLK_UP);
 	} else if (!ctrl && k.key == SDLK_TAB) {
@@ -1708,6 +1825,7 @@ export fn main() void = {
 		root = "",
 		target = "",
 		th = th,
+		theme_was = "",
 		v = view_new(),
 		u = ui_new(),
 		win = win,
@@ -1912,6 +2030,7 @@ export fn main() void = {
 				a.quit_armed = false;
 				if (a.u.prompt) {
 					ui_prompt_insert(&a.u, t.text);
+					list_preview(&a);
 				} else if (a.u.cmsg_focus) {
 					ui_cmsg_insert(&a.u, t.text);
 				} else if (a.u.find) {

@@ -52,6 +52,7 @@ def SDLK_N: u32 = 0x6E;
 def SDLK_T: u32 = 0x74;
 def SDLK_W: u32 = 0x77;
 def SDLK_O: u32 = 0x6F;
+def SDLK_P: u32 = 0x70;
 def SDLK_F1: u32 = 0x4000003A;
 def SDLK_F2: u32 = 0x4000003B;
 def SDLK_F3: u32 = 0x4000003C;
