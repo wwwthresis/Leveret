@@ -181,6 +181,41 @@ fg = 202020
 accent = 1e66f5
 selection = cfdcf7
 ` },
+	// Old-web and Windows 7 era: pale blue-grey chrome, link blue, Visual Studio 2010 code colors.
+	builtin { name = "retro", text = `
+bg = f4f6f9
+fg = 222222
+accent = 4a76a8
+selection = c9daee
+syntax.keyword = 0000ff
+syntax.type = 2b91af
+syntax.function = 74531f
+syntax.string = a31515
+syntax.escape = ff0000
+syntax.number = 1a6b3c
+syntax.comment = 008000
+syntax.constant = 2b91af
+syntax.operator = 3b3b3b
+syntax.attribute = 2b91af
+syntax.key = 2b587a
+` },
+	builtin { name = "retro-dark", text = `
+bg = 1c2733
+fg = d4dce6
+accent = 5b9bd5
+selection = 2f4a6b
+syntax.keyword = 569cd6
+syntax.type = 4ec9b0
+syntax.function = dcdcaa
+syntax.string = d69d85
+syntax.escape = d7ba7d
+syntax.number = b5cea8
+syntax.comment = 6a9955
+syntax.constant = 4fc1ff
+syntax.operator = b4b4b4
+syntax.attribute = 4ec9b0
+syntax.key = 9cdcfe
+` },
 	builtin { name = "nord", text = `
 bg = 2e3440
 fg = d8dee9
@@ -861,4 +896,16 @@ export fn palette(th: *theme, src: []u8) void = {
 	};
 	assert(list[0] == "default");
 	assert(has_name(list, "nord") && has_name(list, "mine"));
+};
+
+@test fn every_builtin_loads() void = {
+	let th = new();
+	defer finish(&th);
+	for (let i = 0z; i < len(builtins); i += 1) {
+		assert(select(&th, builtins[i].name, ""));
+	};
+	assert(select(&th, "retro", ""));
+	assert(th.bg.r > 0xe0 && th.syn[1].b == 0xff);
+	assert(select(&th, "retro-dark", ""));
+	assert(th.bg.r < 0x40 && th.syn[7].g == 0x99);
 };

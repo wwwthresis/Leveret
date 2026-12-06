@@ -183,7 +183,8 @@ backed up there while you work and offered back after a crash.
 
 Pick one from **Project → Choose theme…** (it previews as you move, and the choice is written to
 the config), or set `theme = <name>`. Built in: `default` (follows the Caelestia scheme live),
-`hearth`, `light`, `nord`, `gruvbox`, `solarized` and `dracula`.
+`hearth`, `light`, `nord`, `gruvbox`, `solarized`, `dracula`, and the pair `retro` (light) and
+`retro-dark`, a nod to old VK and Windows 7: pale blue-grey, link blue, Visual Studio 2010 code colors.
 
 Your own themes are files named `~/.config/leveret/themes/<name>.theme`. They reload as soon
 as you save them. `base` starts from another theme, so a file only lists what it changes:
