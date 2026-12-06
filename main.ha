@@ -580,6 +580,17 @@ fn rel_path(root: str, full: str) str = {
 	return strings::dup(full)!;
 };
 
+// The configured theme; "auto" is Hearth in winter and the system scheme otherwise.
+fn apply_theme(th: *theme::theme, want: str, dir: str) void = {
+	let name = want;
+	if (name == "auto") {
+		name = if (mood::winter(mood::now())) "hearth" else "default";
+	};
+	if (!theme::select(th, name, dir)) {
+		fmt::errorfln("leveret: no theme named {}, using the default", name)!;
+	};
+};
+
 fn prompt_new_file(a: *app) void = {
 	const d = base_dir(a);
 	defer free(d);
@@ -1626,11 +1637,9 @@ export fn main() void = {
 	if (cfg.opacity >= 0 && os::getenv("LEVERET_OPACITY") is void) {
 		th.opacity = (cfg.opacity: f32) / 100.0f32;
 	};
-	const hearth = cfg.theme == "hearth"
-		|| (cfg.theme == "auto" && mood::winter(mood::now()));
-	if (hearth) {
-		theme::use_hearth(&th);
-	};
+	const themes = config::themes_dir();
+	defer free(themes);
+	apply_theme(&th, cfg.theme, themes);
 	theme::poll(&th);
 
 	const hint_k = cstr("SDL_APP_ID");

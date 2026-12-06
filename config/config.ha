@@ -18,7 +18,8 @@ export type config = struct {
 	// Window opacity in percent; -1 keeps the theme's.
 	opacity: i32,
 	restore_session: bool,
-	// "auto" (Hearth in winter), "default" (follow the system scheme) or "hearth".
+	// "auto" (Hearth in winter, else the system scheme), "default" (follow the system scheme),
+	// or the name of a built-in theme or of a file in the themes folder.
 	theme: str,
 	// Language servers on or off.
 	lsp: bool,
@@ -42,7 +43,7 @@ export fn new() config = config {
 	indent = "",
 	opacity = -1,
 	restore_session = true,
-	theme = "auto",
+	theme = strings::dup("auto")!,
 	lsp = true,
 	git = true,
 	git_blame = true,
@@ -52,6 +53,7 @@ export fn new() config = config {
 
 export fn finish(c: *config) void = {
 	free(c.font);
+	free(c.theme);
 	for (let sv .. c.servers) {
 		free(sv.lang);
 		free(sv.cmd);
@@ -67,6 +69,16 @@ export fn finish(c: *config) void = {
 export fn config_dir() str = base_dir("XDG_CONFIG_HOME", ".config");
 
 // $XDG_STATE_HOME/leveret or ~/.local/state/leveret.
+// Where theme files live.
+export fn themes_dir() str = {
+	const base = config_dir();
+	defer free(base);
+	if (len(base) == 0) {
+		return strings::dup("")!;
+	};
+	return strings::concat(base, "/themes")!;
+};
+
 export fn state_dir() str = base_dir("XDG_STATE_HOME", ".local/state");
 
 fn base_dir(var: str, fallback: str) str = {
@@ -237,16 +249,12 @@ fn set(c: *config, key: str, val: str) bool = {
 		};
 		c.opacity = v;
 	case "theme" =>
-		switch (val) {
-		case "auto" =>
-			c.theme = "auto";
-		case "default" =>
-			c.theme = "default";
-		case "hearth" =>
-			c.theme = "hearth";
-		case =>
+		// A theme is a file name, never a path.
+		if (len(val) == 0 || strings::contains(val, "/") || strings::hasprefix(val, ".")) {
 			return false;
 		};
+		free(c.theme);
+		c.theme = strings::dup(val)!;
 	case "restore_session" =>
 		switch (val) {
 		case "true", "yes", "on" =>
@@ -303,4 +311,15 @@ fn set(c: *config, key: str, val: str) bool = {
 	assert(c.servers[0].lang == "python" && c.servers[0].cmd == "pylsp --verbose");
 	assert(c.servers[1].cmd == "");
 	assert(len(c.problems) == 1);
+};
+
+@test fn theme_names() void = {
+	let c = new();
+	defer finish(&c);
+	assert(c.theme == "auto");
+	parse(&c, "theme = nord\n");
+	assert(c.theme == "nord");
+	parse(&c, "theme = ../x\ntheme = .hidden\ntheme =");
+	assert(c.theme == "nord");
+	assert(len(c.problems) == 3);
 };

@@ -5,6 +5,7 @@ use fmt;
 use fs;
 use io;
 use os;
+use sort;
 use strings;
 
 export type rgb = struct {
@@ -29,6 +30,13 @@ export type theme = struct {
 	source: []u8,
 	// Fixed Hearth palette: the Caelestia scheme is ignored.
 	hearth: bool,
+	// Name of the chosen theme ("default" follows the system scheme).
+	name: str,
+	// A built-in or file theme is active: the Caelestia scheme is ignored.
+	fixed: bool,
+	// Theme file in use ("" for none) and what was last read from it, to notice edits.
+	file: str,
+	file_src: []u8,
 };
 
 def DEFAULT_OPACITY: f32 = 0.92;
@@ -45,6 +53,10 @@ export fn new() theme = {
 		path = "",
 		source = [],
 		hearth = false,
+		name = strings::dup("default")!,
+		fixed = false,
+		file = "",
+		file_src = [],
 	};
 	match (os::getenv("LEVERET_OPACITY")) {
 	case let s: str =>
@@ -65,11 +77,29 @@ export fn finish(th: *theme) void = {
 		free(th.path);
 	};
 	free(th.source);
+	free(th.name);
+	free(th.file);
+	free(th.file_src);
 };
 
-// Checks whether the Caelestia scheme has changed.
+// Checks whether the theme file or the Caelestia scheme has changed.
 export fn poll(th: *theme) bool = {
-	if (th.hearth || len(th.path) == 0) {
+	if (len(th.file) > 0) {
+		const data = match (read_quiet(th.file)) {
+		case let d: []u8 =>
+			yield d;
+		case void =>
+			return false;
+		};
+		if (bytes::equal(data, th.file_src)) {
+			free(data);
+			return false;
+		};
+		free(th.file_src);
+		th.file_src = data;
+		return apply_text(th, data, true);
+	};
+	if (th.hearth || th.fixed || len(th.path) == 0) {
 		return false;
 	};
 	const data = match (read_quiet(th.path)) {
@@ -128,6 +158,338 @@ export fn use_hearth(th: *theme) void = {
 
 // Pulls a color toward cold blue-grey: what Hearth does to cards out of focus.
 export fn frost(c: rgb, amount: u32) rgb = mix(c, rgb { r = 120, g = 150, b = 190 }, amount);
+
+// ---- named themes ----
+
+// Syntax kinds in the order of theme.syn, as they are spelled in theme files.
+const kind_names: [_]str = [
+	"plain", "keyword", "type", "function", "string", "escape",
+	"number", "comment", "constant", "operator", "attribute", "key",
+];
+
+type builtin = struct {
+	name: str,
+	text: str,
+};
+
+// Themes shipped with the editor, written in the same format as user theme files.
+// A theme without syntax lines gets the stock palette for its brightness.
+const builtins: [_]builtin = [
+	builtin { name = "light", text = `
+bg = fafafa
+fg = 202020
+accent = 1e66f5
+selection = cfdcf7
+` },
+	builtin { name = "nord", text = `
+bg = 2e3440
+fg = d8dee9
+accent = 88c0d0
+selection = 434c5e
+syntax.keyword = 81a1c1
+syntax.type = 8fbcbb
+syntax.function = 88c0d0
+syntax.string = a3be8c
+syntax.escape = ebcb8b
+syntax.number = b48ead
+syntax.comment = 616e88
+syntax.constant = b48ead
+syntax.operator = 81a1c1
+syntax.attribute = d08770
+syntax.key = 8fbcbb
+` },
+	builtin { name = "gruvbox", text = `
+bg = 282828
+fg = ebdbb2
+accent = fabd2f
+selection = 504945
+syntax.keyword = fb4934
+syntax.type = fabd2f
+syntax.function = b8bb26
+syntax.string = b8bb26
+syntax.escape = fe8019
+syntax.number = d3869b
+syntax.comment = 928374
+syntax.constant = d3869b
+syntax.operator = 8ec07c
+syntax.attribute = 83a598
+syntax.key = 83a598
+` },
+	builtin { name = "solarized", text = `
+bg = 002b36
+fg = 93a1a1
+accent = 268bd2
+selection = 073642
+syntax.keyword = 859900
+syntax.type = b58900
+syntax.function = 268bd2
+syntax.string = 2aa198
+syntax.escape = cb4b16
+syntax.number = d33682
+syntax.comment = 586e75
+syntax.constant = 6c71c4
+syntax.operator = 859900
+syntax.attribute = cb4b16
+syntax.key = 268bd2
+` },
+	builtin { name = "dracula", text = `
+bg = 282a36
+fg = f8f8f2
+accent = bd93f9
+selection = 44475a
+syntax.keyword = ff79c6
+syntax.type = 8be9fd
+syntax.function = 50fa7b
+syntax.string = f1fa8c
+syntax.escape = ffb86c
+syntax.number = bd93f9
+syntax.comment = 6272a4
+syntax.constant = bd93f9
+syntax.operator = ff79c6
+syntax.attribute = 50fa7b
+syntax.key = 8be9fd
+` },
+];
+
+// Colors back to the stock dark ones.
+fn defaults(th: *theme) void = {
+	th.bg = rgb { r = 24, g = 26, b = 38 };
+	th.fg = rgb { r = 220, g = 224, b = 240 };
+	th.accent = rgb { r = 130, g = 170, b = 255 };
+	th.selection = rgb { r = 60, g = 72, b = 112 };
+	th.hearth = false;
+	palette(th, []);
+};
+
+// The value of `key = value` in a theme text; lines starting with '#' are comments.
+fn lookup(text: str, key: str) (str | void) = {
+	let rest = text;
+	for (len(rest) > 0) {
+		const (head, tail) = strings::cut(rest, "\n");
+		rest = tail;
+		const line = strings::trim(head);
+		if (len(line) == 0 || strings::hasprefix(line, "#")) {
+			continue;
+		};
+		const (k, v) = strings::cut(line, "=");
+		if (strings::trim(k) == key) {
+			return strings::trim(v);
+		};
+	};
+	return void;
+};
+
+fn lookup_color(text: str, key: str) (rgb | void) = {
+	match (lookup(text, key)) {
+	case let v: str =>
+		return parse_hex(strings::toutf8(v));
+	case void =>
+		return void;
+	};
+};
+
+// Colors from a theme text. `base = name` starts from another theme so a file lists
+// only what it changes; a base can't have a base itself (no loops).
+fn apply_text(th: *theme, src: []u8, allow_base: bool) bool = {
+	const text = match (strings::fromutf8(src)) {
+	case let s: str =>
+		yield s;
+	case =>
+		return false;
+	};
+	let based = false;
+	if (allow_base) {
+		match (lookup(text, "base")) {
+		case let b: str =>
+			based = load_base(th, b);
+		case void => void;
+		};
+	};
+	if (!based) {
+		defaults(th);
+	};
+	th.fixed = true;
+	let moved = false;
+	match (lookup_color(text, "bg")) {
+	case let c: rgb =>
+		th.bg = c;
+		moved = true;
+	case void => void;
+	};
+	match (lookup_color(text, "fg")) {
+	case let c: rgb =>
+		th.fg = c;
+		moved = true;
+	case void => void;
+	};
+	match (lookup_color(text, "accent")) {
+	case let c: rgb =>
+		th.accent = c;
+	case void => void;
+	};
+	match (lookup_color(text, "selection")) {
+	case let c: rgb =>
+		th.selection = c;
+	case void => void;
+	};
+	// The stock palette depends on the background; a base keeps its own.
+	if (moved && !based) {
+		palette(th, []);
+	} else if (moved) {
+		th.syn[0] = th.fg;
+		th.syn[7] = mix(th.fg, th.bg, 45);
+	};
+	for (let i = 0z; i < len(kind_names); i += 1) {
+		const key = strings::concat("syntax.", kind_names[i])!;
+		defer free(key);
+		match (lookup_color(text, key)) {
+		case let c: rgb =>
+			th.syn[i] = c;
+		case void => void;
+		};
+	};
+	return true;
+};
+
+fn load_base(th: *theme, name: str) bool = {
+	switch (name) {
+	case "default", "dark" =>
+		defaults(th);
+		return true;
+	case "hearth" =>
+		use_hearth(th);
+		return true;
+	case => void;
+	};
+	for (let i = 0z; i < len(builtins); i += 1) {
+		if (builtins[i].name == name) {
+			return apply_text(th, strings::toutf8(builtins[i].text), false);
+		};
+	};
+	return false;
+};
+
+fn theme_file(dir: str, name: str) str = {
+	return strings::concat(dir, "/", name, ".theme")!;
+};
+
+// A plain file name keeps a theme name from walking out of the themes folder.
+fn plain_name(name: str) bool = {
+	return len(name) > 0 && !strings::contains(name, "/") && !strings::hasprefix(name, ".");
+};
+
+// Switches to a theme by name: "default" (follows the system scheme), a built-in one or
+// `<dir>/<name>.theme`. Returns false and changes nothing when there is no such theme.
+export fn select(th: *theme, name: str, dir: str) bool = {
+	if (!plain_name(name)) {
+		return false;
+	};
+	let ok = false;
+	let file = "";
+	if (name == "default") {
+		defaults(th);
+		th.fixed = false;
+		// forget the last scheme so the next poll applies it again
+		free(th.source);
+		th.source = [];
+		ok = true;
+	} else if (load_base(th, name)) {
+		th.fixed = true;
+		ok = true;
+	} else if (len(dir) > 0) {
+		const path = theme_file(dir, name);
+		match (read_quiet(path)) {
+		case let d: []u8 =>
+			ok = apply_text(th, d, true);
+			if (ok) {
+				free(th.file_src);
+				th.file_src = d;
+				file = path;
+			} else {
+				free(d);
+				free(path);
+			};
+		case void =>
+			free(path);
+		};
+	};
+	if (!ok) {
+		return false;
+	};
+	if (len(th.file) > 0) {
+		free(th.file);
+	};
+	th.file = file;
+	if (len(file) == 0) {
+		free(th.file_src);
+		th.file_src = [];
+	};
+	free(th.name);
+	th.name = strings::dup(name)!;
+	if (name == "default") {
+		poll(th);
+	};
+	return true;
+};
+
+fn cmp_names(a: const *opaque, b: const *opaque) int = {
+	const x = *(a: *str);
+	const y = *(b: *str);
+	return strings::compare(x, y);
+};
+
+// Names of all themes: "default", the built-in ones and the files in dir. The caller frees them.
+export fn names(dir: str) []str = {
+	let out: []str = [];
+	append(out, strings::dup("default")!)!;
+	append(out, strings::dup("hearth")!)!;
+	for (let i = 0z; i < len(builtins); i += 1) {
+		append(out, strings::dup(builtins[i].name)!)!;
+	};
+	if (len(dir) == 0) {
+		return out;
+	};
+	const it = match (os::iter(dir)) {
+	case let it: *fs::iterator =>
+		yield it;
+	case fs::error =>
+		return out;
+	};
+	defer fs::finish(it);
+	let mine: []str = [];
+	defer free(mine);
+	for (true) {
+		const d = match (fs::next(it)) {
+		case let d: fs::dirent =>
+			yield d;
+		case done =>
+			break;
+		case fs::error =>
+			break;
+		};
+		if (!strings::hassuffix(d.name, ".theme")) {
+			continue;
+		};
+		const raw = strings::toutf8(d.name);
+		const base = strings::fromutf8_unsafe(raw[..len(raw) - 6]);
+		if (!plain_name(base) || has_name(out, base)) {
+			continue;
+		};
+		append(mine, strings::dup(base)!)!;
+	};
+	sort::sort(mine, size(str), &cmp_names)!;
+	append(out, mine...)!;
+	return out;
+};
+
+fn has_name(list: []str, name: str) bool = {
+	for (let i = 0z; i < len(list); i += 1) {
+		if (list[i] == name) {
+			return true;
+		};
+	};
+	return false;
+};
 
 // ---- parsing ----
 
@@ -426,4 +788,77 @@ export fn palette(th: *theme, src: []u8) void = {
 	assert(!poll(&th));
 	const f = frost(th.accent, 60);
 	assert(f.b > th.accent.b && f.r < th.accent.r);
+};
+
+@test fn builtin_theme_applies() void = {
+	let th = new();
+	defer finish(&th);
+	assert(select(&th, "nord", ""));
+	assert(th.bg.r == 0x2e && th.accent.b == 0xd0);
+	assert(th.syn[4].g == 0xbe);
+	assert(th.name == "nord");
+	// Plain text follows fg, the file didn't set it.
+	assert(th.syn[0].r == th.fg.r);
+	// Unknown names and paths leave it alone.
+	assert(!select(&th, "nope", ""));
+	assert(!select(&th, "../etc/passwd", ""));
+	assert(th.name == "nord");
+	// Light switches the stock palette.
+	assert(select(&th, "light", ""));
+	assert(th.syn[1].r == 0x88);
+	// Back to the system scheme.
+	assert(select(&th, "default", ""));
+	assert(!th.fixed && th.name == "default");
+};
+
+@test fn theme_text_overrides_base() void = {
+	let th = new();
+	defer finish(&th);
+	const src = "# mine\nbase = gruvbox\naccent = #ff0000\nsyntax.string = 00ff00\nbogus = 1\nfg = zzz\n";
+	assert(apply_text(&th, strings::toutf8(src), true));
+	assert(th.accent.r == 255 && th.accent.g == 0);
+	assert(th.syn[4].g == 0xff);
+	// The rest comes from the base; a bad color is ignored.
+	assert(th.bg.r == 0x28 && th.fg.r == 0xeb);
+	assert(th.syn[1].r == 0xfb);
+	// A base that doesn't exist falls back to the stock colors.
+	assert(apply_text(&th, strings::toutf8("base = nothing\nbg = 101010\n"), true));
+	assert(th.bg.r == 0x10 && th.accent.r == 130);
+};
+
+@test fn theme_file_reloads() void = {
+	const dir = os::tryenv("TMPDIR", "/tmp");
+	const root = fmt::asprintf("{}/leveret-theme-test", dir)!;
+	defer free(root);
+	match (os::rmdirall(root)) {
+	case => void;
+	};
+	assert(!(os::mkdir(root, 0o755) is fs::error));
+	defer os::rmdirall(root)!;
+	const path = fmt::asprintf("{}/mine.theme", root)!;
+	defer free(path);
+	const f = os::create(path, 0o644, fs::flag::WRONLY | fs::flag::TRUNC)!;
+	io::write(f, strings::toutf8("base = nord\naccent = 112233\n"))!;
+	io::close(f)!;
+
+	let th = new();
+	defer finish(&th);
+	assert(select(&th, "mine", root));
+	assert(th.accent.r == 0x11);
+	assert(!poll(&th));
+	const g = os::create(path, 0o644, fs::flag::WRONLY | fs::flag::TRUNC)!;
+	io::write(g, strings::toutf8("base = nord\naccent = 445566\n"))!;
+	io::close(g)!;
+	assert(poll(&th));
+	assert(th.accent.r == 0x44);
+
+	const list = names(root);
+	defer {
+		for (let i = 0z; i < len(list); i += 1) {
+			free(list[i]);
+		};
+		free(list);
+	};
+	assert(list[0] == "default");
+	assert(has_name(list, "nord") && has_name(list, "mine"));
 };
