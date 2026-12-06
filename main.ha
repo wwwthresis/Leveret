@@ -172,6 +172,8 @@ type app = struct {
 	th: theme::theme,
 	// Theme in use when the chooser opened, to put it back on cancel. Owned; "" when closed.
 	theme_was: str,
+	// Lines found by the last project search; the list dialog shows them in the same order.
+	found: []project::hit,
 	v: view,
 	u: ui,
 	win: *opaque,
@@ -837,6 +839,29 @@ fn open_quick(a: *app) void = {
 	ui_open_list(&a.u, action::QUICK_OPEN, "Quick open", "", project::files(a.root, 20000));
 };
 
+// Runs the search typed in the dialog and shows the matching lines as a list.
+fn run_search(a: *app, needle: str) void = {
+	if (len(a.root) == 0) {
+		say(a, "Open a folder first");
+		return;
+	};
+	project::free_hits(a.found);
+	const files = project::files(a.root, 20000);
+	defer project::free_list(files);
+	a.found = project::grep(a.root, files, needle, 500);
+	if (len(a.found) == 0) {
+		say(a, "Nothing found");
+		return;
+	};
+	let items: []str = [];
+	for (let i = 0z; i < len(a.found); i += 1) {
+		const h = a.found[i];
+		append(items, fmt::asprintf("{}:{}   {}", h.path, h.line, h.text)!)!;
+	};
+	// the dialog keeps its title by reference, so it has to be a literal
+	ui_open_list(&a.u, action::SEARCH_HIT, "Search results", "", items);
+};
+
 // Shows the highlighted theme right away.
 fn list_preview(a: *app) void = {
 	if (a.u.prompt_kind != action::THEME) {
@@ -864,6 +889,13 @@ fn list_confirm(a: *app) void = {
 		return;
 	};
 	defer free(pick);
+	// found[] is in the order of the dialog's items
+	const at = match (ui_list_index(&a.u)) {
+	case let i: size =>
+		yield i;
+	case void =>
+		yield 0z;
+	};
 	ui_close_prompt(&a.u);
 	switch (kind) {
 	case action::THEME =>
@@ -887,6 +919,15 @@ fn list_confirm(a: *app) void = {
 		const full = paths::resolve(a.root, pick);
 		defer free(full);
 		drop_path(a, full);
+	case action::SEARCH_HIT =>
+		if (at >= len(a.found)) {
+			return;
+		};
+		const full = paths::resolve(a.root, a.found[at].path);
+		defer free(full);
+		const line = a.found[at].line;
+		drop_path(a, full);
+		editor::goto_line(&cur(a).ed, line);
 	case => void;
 	};
 };
@@ -911,6 +952,15 @@ fn confirm_prompt(a: *app) void = {
 		return;
 	};
 	const kind = a.u.prompt_kind;
+	if (kind == action::SEARCH) {
+		const needle = strings::dup(ui_prompt_str(&a.u))!;
+		defer free(needle);
+		ui_close_prompt(&a.u);
+		if (len(needle) > 0) {
+			run_search(a, needle);
+		};
+		return;
+	};
 	// no trimming for a passphrase: spaces can be part of it
 	const raw = if (kind == action::GIT_PASS)
 		strings::dup(ui_prompt_str(&a.u))!
@@ -1153,6 +1203,9 @@ fn run_action(a: *app, act: action) void = {
 		open_theme_list(a);
 	case action::QUICK_OPEN =>
 		open_quick(a);
+	case action::SEARCH =>
+		ui_open_prompt(&a.u, action::SEARCH, "Search in project",
+			"Case is ignored unless the text has capitals", "");
 	case action::LIST_ROW =>
 		a.u.list_sel = a.u.picked;
 		list_preview(a);
@@ -1631,6 +1684,8 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 		editor::duplicate(ted(a));
 	} else if (ctrl && is_letter(k.key, SDLK_G)) {
 		run_action(a, action::GOTO_LINE);
+	} else if (ctrl && shift && is_letter(k.key, SDLK_F)) {
+		run_action(a, action::SEARCH);
 	} else if (ctrl && is_letter(k.key, SDLK_P)) {
 		run_action(a, action::QUICK_OPEN);
 	} else if ((k.mods & KMOD_ALT) != 0 && (k.key == SDLK_UP || k.key == SDLK_DOWN)) {
@@ -1826,6 +1881,7 @@ export fn main() void = {
 		target = "",
 		th = th,
 		theme_was = "",
+		found = [],
 		v = view_new(),
 		u = ui_new(),
 		win = win,
@@ -2263,5 +2319,9 @@ export fn main() void = {
 	};
 	if (len(a.target) > 0) {
 		free(a.target);
+	};
+	project::free_hits(a.found);
+	if (len(a.theme_was) > 0) {
+		free(a.theme_was);
 	};
 };

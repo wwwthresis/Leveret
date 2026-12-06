@@ -96,6 +96,8 @@ type action = enum u8 {
 	THEME,
 	QUICK_OPEN,
 	LIST_ROW,
+	SEARCH,
+	SEARCH_HIT,
 };
 
 type hit = struct {
@@ -136,6 +138,7 @@ const edit_items: [_]item = [
 	item { label = "Redo", hint = "Ctrl+Y", act = action::REDO },
 	item { label = "Find and replace…", hint = "Ctrl+F", act = action::FIND },
 	item { label = "Go to line…", hint = "Ctrl+G", act = action::GOTO_LINE },
+	item { label = "Search in project…", hint = "Ctrl+Shift+F", act = action::SEARCH },
 	item { label = "Stage file", hint = "", act = action::GIT_STAGE_FILE },
 	item { label = "Unstage file", hint = "", act = action::GIT_UNSTAGE_FILE },
 ];
@@ -492,6 +495,14 @@ fn ui_list_move(u: *ui, delta: int) void = {
 	if (u.list_sel >= u.list_top + LIST_ROWS) {
 		u.list_top = u.list_sel + 1 - LIST_ROWS;
 	};
+};
+
+// Position of the highlighted entry in the list given to ui_open_list.
+fn ui_list_index(u: *ui) (size | void) = {
+	if (u.list_sel >= len(u.list_hits)) {
+		return void;
+	};
+	return u.list_hits[u.list_sel];
 };
 
 // The entry under the highlight.
@@ -1586,9 +1597,11 @@ fn draw_list(u: *ui, cv: *canvas, th: *theme::theme, bx: f32, y0: f32, bw: f32, 
 			fill(cv.ren, bx + 8.0f32 * s, y, bw - 16.0f32 * s, rowh, th.accent, 0.12f32 * k);
 		};
 		const ty = y + (rowh - cv.lh) / 2.0f32;
-		const name = paths::basename(item);
+		// search results are whole lines, not paths
+		const plain = u.prompt_kind == action::SEARCH_HIT;
+		const name = if (plain) item else paths::basename(item);
 		const nw = draw_text(u, cv, name, bx + 22.0f32 * s, ty, th.fg, k);
-		if (strings::contains(item, "/")) {
+		if (!plain && strings::contains(item, "/")) {
 			draw_text(u, cv, paths::dirname(item), bx + 22.0f32 * s + nw + 12.0f32 * s, ty, dim, k);
 		};
 		add_hit(u, action::LIST_ROW, at, bx + 8.0f32 * s, y, bw - 16.0f32 * s, rowh);

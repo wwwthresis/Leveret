@@ -3,6 +3,7 @@
 use fs;
 use io;
 use os;
+use search;
 use sort;
 use strings;
 
@@ -94,6 +95,121 @@ fn walk(root: str, rel: str, depth: size, cap: size, out: *[]str) void = {
 	};
 };
 
+// One line that matches a search.
+export type hit = struct {
+	// Relative to the project root.
+	path: str,
+	// 1-based.
+	line: size,
+	// The line, trimmed and cut short.
+	text: str,
+};
+
+export fn free_hits(hits: []hit) void = {
+	for (let i = 0z; i < len(hits); i += 1) {
+		free(hits[i].path);
+		free(hits[i].text);
+	};
+	free(hits);
+};
+
+// Files bigger than this are not searched.
+def GREP_FILE_MAX: size = 1024 * 1024;
+def SNIPPET: size = 160;
+
+// Lines of the given files (paths relative to root) that contain needle; at most cap hits.
+// Case is ignored unless the needle has capitals. Binary and huge files are skipped.
+export fn grep(root: str, files: []str, needle: str, cap: size) []hit = {
+	let out: []hit = [];
+	const pat = strings::toutf8(needle);
+	if (len(pat) == 0) {
+		return out;
+	};
+	const nocase = search::ignore_case(pat);
+	for (let i = 0z; i < len(files) && len(out) < cap; i += 1) {
+		const full = strings::concat(root, "/", files[i])!;
+		defer free(full);
+		const data = match (read_small(full)) {
+		case let d: []u8 =>
+			yield d;
+		case void =>
+			continue;
+		};
+		defer free(data);
+		let n = 1z;
+		let at = 0z;
+		for (at <= len(data) && len(out) < cap) {
+			let end = at;
+			for (end < len(data) && data[end] != 10) {
+				end += 1;
+			};
+			const line = data[at..end];
+			if (search::find_next(line, pat, 0, nocase) is size) {
+				append(out, hit {
+					path = strings::dup(files[i])!,
+					line = n,
+					text = snippet(line),
+				})!;
+			};
+			at = end + 1;
+			n += 1;
+		};
+	};
+	return out;
+};
+
+// File contents, or void for unreadable, too big or binary files.
+fn read_small(path: str) ([]u8 | void) = {
+	const st = match (os::stat(path)) {
+	case let st: fs::filestat =>
+		yield st;
+	case fs::error =>
+		return void;
+	};
+	if (st.sz > GREP_FILE_MAX) {
+		return void;
+	};
+	const f = match (os::open(path)) {
+	case let f: io::file =>
+		yield f;
+	case fs::error =>
+		return void;
+	};
+	defer io::close(f)!;
+	const data = match (io::drain(f)) {
+	case let d: []u8 =>
+		yield d;
+	case io::error =>
+		return void;
+	};
+	for (let i = 0z; i < len(data) && i < 8000; i += 1) {
+		if (data[i] == 0) {
+			free(data);
+			return void;
+		};
+	};
+	return data;
+};
+
+// A trimmed copy of the line, cut on a character boundary.
+fn snippet(line: []u8) str = {
+	let from = 0z;
+	for (from < len(line) && (line[from] == ' ' || line[from] == '\t')) {
+		from += 1;
+	};
+	let to = len(line);
+	for (to > from && (line[to - 1] == ' ' || line[to - 1] == '\t' || line[to - 1] == 13)) {
+		to -= 1;
+	};
+	if (to - from > SNIPPET) {
+		to = from + SNIPPET;
+		for (to > from && (line[to] & 0xC0) == 0x80) {
+			to -= 1;
+		};
+	};
+	return strings::dup(strings::fromutf8_unsafe(line[from..to]))!;
+};
+
 @test fn lists_files_and_skips_noise() void = {
 	const base = os::tryenv("TMPDIR", "/tmp");
 	const root = strings::concat(base, "/leveret-project-test")!;
@@ -123,5 +239,43 @@ fn walk(root: str, rel: str, depth: size, cap: size, out: *[]str) void = {
 	assert(list[2] == "src/deep/x.ha" && list[3] == "src/main.ha");
 	const few = files(root, 2);
 	defer free_list(few);
+	assert(len(few) == 2);
+};
+
+@test fn grep_finds_lines() void = {
+	const base = os::tryenv("TMPDIR", "/tmp");
+	const root = strings::concat(base, "/leveret-grep-test")!;
+	defer free(root);
+	match (os::rmdirall(root)) {
+	case => void;
+	};
+	assert(!(os::mkdir(root, 0o755) is fs::error));
+	defer os::rmdirall(root)!;
+	const put: [_](str, str) = [
+		("a.txt", "one\n  Needle here  \nthree needle\n"),
+		("b.txt", "nothing\r\nNEEDLE\r\n"),
+		("bin.dat", "needle\0needle"),
+	];
+	for (let (name, body) .. put) {
+		const p = strings::concat(root, "/", name)!;
+		defer free(p);
+		const f = os::create(p, 0o644, fs::flag::WRONLY)!;
+		io::write(f, strings::toutf8(body))!;
+		io::close(f)!;
+	};
+	const list: [_]str = ["a.txt", "b.txt", "bin.dat", "missing.txt"];
+	// lowercase query: case is ignored
+	const hits = grep(root, list[..], "needle", 100);
+	defer free_hits(hits);
+	assert(len(hits) == 3);
+	assert(hits[0].path == "a.txt" && hits[0].line == 2 && hits[0].text == "Needle here");
+	assert(hits[1].line == 3);
+	assert(hits[2].path == "b.txt" && hits[2].line == 2 && hits[2].text == "NEEDLE");
+	// a capital makes it exact
+	const exact = grep(root, list[..], "Needle", 100);
+	defer free_hits(exact);
+	assert(len(exact) == 1);
+	const few = grep(root, list[..], "needle", 2);
+	defer free_hits(few);
 	assert(len(few) == 2);
 };
