@@ -1,9 +1,12 @@
 [Desktop Entry]
 Type=Application
 Name=Leveret
+GenericName=Code Editor
 Comment=A cozy code editor
 Exec=leveret %f
 Icon=leveret
 Terminal=false
 Categories=Development;TextEditor;
+Keywords=code;editor;ide;hare;
+MimeType=text/plain;text/x-csrc;text/x-chdr;text/x-c++src;text/x-python;text/x-rust;text/x-go;text/markdown;application/json;application/x-shellscript;
 StartupWMClass=leveret

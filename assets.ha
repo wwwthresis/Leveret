@@ -34,6 +34,12 @@ fn find_asset(name: str) (str | void) = {
 		return p;
 	case void => void;
 	};
+	// installed under any prefix: <prefix>/bin/leveret next to <prefix>/share/leveret
+	match (keep_if_exists(fmt::asprintf("{}../share/leveret/assets/{}", exe_dir(), name)!)) {
+	case let p: str =>
+		return p;
+	case void => void;
+	};
 	match (os::getenv("HOME")) {
 	case let h: str =>
 		match (keep_if_exists(fmt::asprintf("{}/.local/share/leveret/assets/{}", h, name)!)) {
