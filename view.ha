@@ -1073,7 +1073,8 @@ fn view_frame(
 		v.target_x = 0.0;
 	};
 
-	// Animation steps.
+	// Animation steps. The retro look has none: everything lands at once.
+	const dt = if (th.retro) 10.0f32 else dt;
 	const old_y = v.scroll_y;
 	v.scroll_y = anim::approach(v.scroll_y, v.target_y, SCROLL_RATE, dt, 0.05f32);
 	v.blur_dy = v.scroll_y - old_y;

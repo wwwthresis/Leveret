@@ -194,6 +194,9 @@ type app = struct {
 	term_area_h: f32,
 	term_area_bottom: f32,
 	fontpath: str,
+	// Font of the interface; the retro look swaps in a sans one.
+	upath: str,
+	retro_fonts: bool,
 	scale: f32,
 	running: bool,
 	quit_armed: bool,
@@ -310,6 +313,31 @@ fn find_doc(a: *app, path: str) size = {
 };
 
 // Makes tab i the current one.
+// The interface font follows the look: sans for retro, the editor's own font otherwise.
+fn set_ui_font(a: *app, retro: bool) void = {
+	a.retro_fonts = retro;
+	let path = a.fontpath;
+	if (retro) {
+		match (find_ui_font()) {
+		case let p: str =>
+			path = p;
+		case void => void;
+		};
+	};
+	if (path == a.upath) {
+		return;
+	};
+	match (open_font(path, font_pt * a.scale)) {
+	case let nf: *opaque =>
+		ttf_close_font(a.font);
+		a.font = nf;
+		a.upath = path;
+		ui_flush(&a.u);
+		invalidate_views(a);
+	case null => void;
+	};
+};
+
 fn invalidate_views(a: *app) void = {
 	view_invalidate(&a.v);
 	view_invalidate(&a.v2);
@@ -2005,6 +2033,8 @@ export fn main() void = {
 		term_area_bottom = 0.0,
 		greet = greet { font = null, glyphs = [], title_w = 0.0, title_h = 0.0, subtitle = "", scene = mood::scene::MOTES, winter = false, born = 0, gone_at = 0, sticky = false },
 		fontpath = fontpath,
+		upath = fontpath,
+		retro_fonts = false,
 		scale = scale,
 		running = true,
 		quit_armed = false,
@@ -2255,7 +2285,7 @@ export fn main() void = {
 			};
 			const ns = sdl_get_window_display_scale(win);
 			if (ns >= 0.5f32 && ns != a.scale) {
-				match (open_font(a.fontpath, font_pt * ns)) {
+				match (open_font(a.upath, font_pt * ns)) {
 				case let nf: *opaque =>
 					ttf_close_font(a.font);
 					a.font = nf;
@@ -2323,6 +2353,10 @@ export fn main() void = {
 		if (dt < 0.001f32) {
 			dt = 0.001f32;
 		};
+		a.u.retro = a.th.retro;
+		if (a.th.retro != a.retro_fonts) {
+			set_ui_font(&a, a.th.retro);
+		};
 
 		const lay = ui_layout(&a.u, cw: f32, ch: f32, a.scale, dt);
 		const full = canvas {
@@ -2386,7 +2420,7 @@ export fn main() void = {
 			if (a.greet.sticky && (len(a.docs) > 1 || len(cur(&a).path) > 0 || cur(&a).ed.buf.length > 0)) {
 				greet_dismiss(&a.greet);
 			};
-			if (greet_draw(&a.greet, &a.u, &a.ecv, &a.th)) {
+			if (!a.th.retro && greet_draw(&a.greet, &a.u, &a.ecv, &a.th)) {
 				p.animating = true;
 			};
 		};

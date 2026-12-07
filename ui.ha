@@ -234,6 +234,10 @@ type ui = struct {
 	prompt_k: f32,
 	// A prompt with a list under the field: the entries, the ones matching the text (best first),
 	// the highlighted row and the first row shown.
+	// Retro look (theme style): square shapes, bevels, gradients. Set from the theme every frame.
+	retro: bool,
+	// Drawing the toolbar, whose buttons sit on the blue chrome.
+	chrome_on: bool,
 	list_on: bool,
 	list_items: []str,
 	list_hits: []size,
@@ -324,6 +328,8 @@ fn ui_new() ui = {
 		prompt_text = [],
 		prompt_secret = false,
 		prompt_k = 0.0,
+		retro = false,
+		chrome_on = false,
 		list_on = false,
 		list_items = [],
 		list_hits = [],
@@ -713,6 +719,79 @@ fn fill(ren: *opaque, x: f32, y: f32, w: f32, h: f32, col: theme::rgb, a: f32) v
 	sdl_render_fill_rect(ren, &r);
 };
 
+const WHITE: theme::rgb = theme::rgb { r = 255, g = 255, b = 255 };
+const BLACK: theme::rgb = theme::rgb { r = 0, g = 0, b = 0 };
+
+// Vertical gradient in 2px steps, enough for bars a few dozen pixels tall.
+fn vgrad(ren: *opaque, x: f32, y: f32, w: f32, h: f32, top: theme::rgb, bot: theme::rgb, a: f32) void = {
+	const n = ((h / 2.0f32): int) + 1;
+	for (let i = 0; i < n; i += 1) {
+		const t = (i: f32) / (n: f32);
+		const yy = y + (i: f32) * 2.0f32;
+		const hh = if (yy + 2.0f32 > y + h) y + h - yy else 2.0f32;
+		fill(ren, x, yy, w, hh, mix(top, bot, t), a);
+	};
+};
+
+// One pixel outline inside the rectangle.
+fn outline(ren: *opaque, x: f32, y: f32, w: f32, h: f32, col: theme::rgb, a: f32) void = {
+	fill(ren, x, y, w, 1.0f32, col, a);
+	fill(ren, x, y + h - 1.0f32, w, 1.0f32, col, a);
+	fill(ren, x, y + 1.0f32, 1.0f32, h - 2.0f32, col, a);
+	fill(ren, x + w - 1.0f32, y + 1.0f32, 1.0f32, h - 2.0f32, col, a);
+};
+
+// Glass button: a bright upper half over a flatter lower half.
+fn gloss(ren: *opaque, x: f32, y: f32, w: f32, h: f32, col: theme::rgb, a: f32) void = {
+	fill(ren, x, y, w, h / 2.0f32, col, a * 0.55f32);
+	fill(ren, x, y + h / 2.0f32, w, h / 2.0f32, col, a * 0.2f32);
+};
+
+fn is_light(th: *theme::theme) bool = {
+	return ((th.bg.r: uint) * 3 + (th.bg.g: uint) * 6 + (th.bg.b: uint)) / 10 > 128;
+};
+
+// Retro chrome (toolbar, dialog title bars): old-web blue on light themes, deep steel on dark.
+fn chrome_top(th: *theme::theme) theme::rgb = {
+	if (is_light(th)) {
+		return mix(th.accent, WHITE, 0.14f32);
+	};
+	return mix(th.accent, BLACK, 0.5f32);
+};
+
+fn chrome_bot(th: *theme::theme) theme::rgb = {
+	if (is_light(th)) {
+		return mix(th.accent, BLACK, 0.22f32);
+	};
+	return mix(th.accent, BLACK, 0.72f32);
+};
+
+fn chrome_fg(th: *theme::theme) theme::rgb = mix(WHITE, th.accent, 0.08f32);
+
+// Status bar and tab strip: a soft top-to-bottom shade of the window color.
+fn bar_top(th: *theme::theme) theme::rgb = {
+	if (is_light(th)) {
+		return mix(th.bg, WHITE, 0.65f32);
+	};
+	return mix(th.bg, WHITE, 0.08f32);
+};
+
+fn bar_bot(th: *theme::theme) theme::rgb = {
+	if (is_light(th)) {
+		return mix(th.bg, th.accent, 0.14f32);
+	};
+	return mix(th.bg, BLACK, 0.2f32);
+};
+
+fn edge(th: *theme::theme) theme::rgb = mix(th.bg, th.fg, 0.38f32);
+
+// Pale blue "selected" box of old file managers and menus.
+fn lit_box(ren: *opaque, x: f32, y: f32, w: f32, h: f32, th: *theme::theme, strength: f32) void = {
+	vgrad(ren, x, y, w, h, mix(th.bg, th.accent, 0.12f32 + 0.2f32 * strength),
+		mix(th.bg, th.accent, 0.22f32 + 0.3f32 * strength), 1.0f32);
+	outline(ren, x, y, w, h, th.accent, 0.35f32 + 0.45f32 * strength);
+};
+
 const ARC_C: [5]f32 = [1.0, 0.9239, 0.7071, 0.3827, 0.0];
 const ARC_S: [5]f32 = [0.0, 0.3827, 0.7071, 0.9239, 1.0];
 
@@ -732,6 +811,10 @@ fn push_vertex(u: *ui, x: f32, y: f32, col: theme::rgb, a: f32) void = {
 // Rounded rectangle: a fan from the center along the perimeter (5 points per corner).
 fn rrect(u: *ui, ren: *opaque, x: f32, y: f32, w: f32, h: f32, r: f32, col: theme::rgb, a: f32) void = {
 	if (w <= 0.0f32 || h <= 0.0f32 || a <= 0.0f32) {
+		return;
+	};
+	if (u.retro) {
+		fill(ren, x, y, w, h, col, a);
 		return;
 	};
 	let rad = r;
@@ -949,6 +1032,9 @@ fn ui_layout(u: *ui, cw: f32, ch: f32, scale: f32, dt: f32) layout = {
 fn panel_color(th: *theme::theme, t: f32) theme::rgb = mix(th.bg, th.fg, t);
 
 fn panel_alpha(th: *theme::theme) f32 = {
+	if (th.retro) {
+		return 1.0f32;
+	};
 	const a = th.opacity + 0.05f32;
 	if (a > 1.0f32) {
 		return 1.0f32;
@@ -975,16 +1061,33 @@ fn tbutton(
 	const tw = text_w(u, cv, label);
 	const w = tw + 2.0f32 * pad + chev;
 	const k = hover_k(u, act, over(u, x, y, w, h));
-	if (k > 0.01f32) {
-		fill(cv.ren, x, y, w, h, th.fg, 0.07f32 * k);
-	};
-	if (active) {
-		fill(cv.ren, x + 4.0f32 * s, y + h - 2.0f32 * s, w - 8.0f32 * s, 2.0f32 * s, th.accent, 1.0f32);
+	const chrome = th.retro && u.chrome_on;
+	let fg = if (active) th.accent else th.fg;
+	if (chrome) {
+		fg = chrome_fg(th);
+		if (active) {
+			fill(cv.ren, x, y, w, h, BLACK, 0.28f32);
+			outline(cv.ren, x, y, w, h, BLACK, 0.45f32);
+		} else if (k > 0.01f32) {
+			gloss(cv.ren, x, y, w, h, WHITE, 0.6f32 * k);
+			outline(cv.ren, x, y, w, h, WHITE, 0.4f32 * k);
+		};
+	} else if (th.retro) {
+		// a plain push button: shaded face, edge, blue edge under the pointer
+		vgrad(cv.ren, x, y, w, h, bar_top(th), bar_bot(th), 1.0f32);
+		outline(cv.ren, x, y, w, h, if (k > 0.3f32 || active) th.accent else edge(th), 1.0f32);
+	} else {
+		if (k > 0.01f32) {
+			fill(cv.ren, x, y, w, h, th.fg, 0.07f32 * k);
+		};
+		if (active) {
+			fill(cv.ren, x + 4.0f32 * s, y + h - 2.0f32 * s, w - 8.0f32 * s, 2.0f32 * s, th.accent, 1.0f32);
+		};
 	};
 	const ty = y + (h - cv.lh) / 2.0f32;
-	draw_text(u, cv, label, x + pad, ty, if (active) th.accent else th.fg, 0.95f32);
+	draw_text(u, cv, label, x + pad, ty, fg, 0.95f32);
 	if (menu) {
-		arrow(u, cv.ren, x + pad + tw + 8.0f32 * s, y + h / 2.0f32, 7.0f32 * s, true, th.fg, 0.7f32);
+		arrow(u, cv.ren, x + pad + tw + 8.0f32 * s, y + h / 2.0f32, 7.0f32 * s, true, fg, 0.7f32);
 	};
 	add_hit(u, act, 0, x, y, w, h);
 	return w;
@@ -994,9 +1097,17 @@ fn draw_toolbar(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	const s = cv.scale;
 	const ren = cv.ren;
 	const h = TOOLBAR_H * s;
-	fill(ren, 0.0, 0.0, cv.w, h, panel_color(th, 0.07f32), panel_alpha(th));
+	if (th.retro) {
+		vgrad(ren, 0.0, 0.0, cv.w, h, chrome_top(th), chrome_bot(th), 1.0f32);
+		fill(ren, 0.0, 0.0, cv.w, 1.0f32, WHITE, 0.3f32);
+		fill(ren, 0.0, h - 1.0f32, cv.w, 1.0f32, BLACK, 0.45f32);
+	} else {
+		fill(ren, 0.0, 0.0, cv.w, h, panel_color(th, 0.07f32), panel_alpha(th));
+		fill(ren, 0.0, h - 1.0f32, cv.w, 1.0f32, th.accent, 0.22f32);
+	};
 	add_hit(u, action::NONE, 0, 0.0, 0.0, cv.w, h);
-	fill(ren, 0.0, h - 1.0f32, cv.w, 1.0f32, th.accent, 0.22f32);
+	u.chrome_on = true;
+	defer u.chrome_on = false;
 
 	const bh = 30.0f32 * s;
 	const by = (h - bh) / 2.0f32;
@@ -1004,11 +1115,21 @@ fn draw_toolbar(u: *ui, cv: *canvas, th: *theme::theme) void = {
 
 	// Sidebar switch: three bars, flat.
 	const k = hover_k(u, action::SIDEBAR, over(u, x, by, bh, bh));
-	if (k > 0.01f32) {
+	let bars = if (u.sb_open) th.accent else th.fg;
+	if (th.retro) {
+		bars = chrome_fg(th);
+		if (u.sb_open) {
+			fill(ren, x, by, bh, bh, BLACK, 0.28f32);
+			outline(ren, x, by, bh, bh, BLACK, 0.45f32);
+		} else if (k > 0.01f32) {
+			gloss(ren, x, by, bh, bh, WHITE, 0.6f32 * k);
+			outline(ren, x, by, bh, bh, WHITE, 0.4f32 * k);
+		};
+	} else if (k > 0.01f32) {
 		fill(ren, x, by, bh, bh, th.fg, 0.07f32 * k);
 	};
 	for (let i = 0; i < 3; i += 1) {
-		fill(ren, x + 8.0f32 * s, by + 9.0f32 * s + (i: f32) * 5.0f32 * s, bh - 16.0f32 * s, 2.0f32 * s, if (u.sb_open) th.accent else th.fg, 0.85f32);
+		fill(ren, x + 8.0f32 * s, by + 9.0f32 * s + (i: f32) * 5.0f32 * s, bh - 16.0f32 * s, 2.0f32 * s, bars, 0.85f32);
 	};
 	add_hit(u, action::SIDEBAR, 0, x, by, bh, bh);
 	x += bh + 8.0f32 * s;
@@ -1068,9 +1189,14 @@ fn draw_status(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	const ren = cv.ren;
 	const h = STATUS_H * s;
 	const y = cv.h - h;
-	fill(ren, 0.0, y, cv.w, h, panel_color(th, 0.07f32), panel_alpha(th));
+	if (th.retro) {
+		vgrad(ren, 0.0, y, cv.w, h, bar_top(th), bar_bot(th), 1.0f32);
+		fill(ren, 0.0, y, cv.w, 1.0f32, edge(th), 1.0f32);
+	} else {
+		fill(ren, 0.0, y, cv.w, h, panel_color(th, 0.07f32), panel_alpha(th));
+		fill(ren, 0.0, y, cv.w, 1.0f32, th.accent, 0.18f32);
+	};
 	add_hit(u, action::NONE, 0, 0.0, y, cv.w, h);
-	fill(ren, 0.0, y, cv.w, 1.0f32, th.accent, 0.18f32);
 	const dim = mix(th.fg, th.bg, 0.35f32);
 	const ty = y + (h - cv.lh) / 2.0f32;
 
@@ -1148,7 +1274,7 @@ fn draw_sidebar(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	};
 	const top = TOOLBAR_H * s;
 	const bot = cv.h - STATUS_H * s;
-	fill(ren, 0.0, top, w, bot - top, panel_color(th, 0.05f32), panel_alpha(th));
+	fill(ren, 0.0, top, w, bot - top, if (th.retro) mix(th.bg, WHITE, if (is_light(th)) 0.5f32 else 0.03f32) else panel_color(th, 0.05f32), panel_alpha(th));
 	add_hit(u, action::NONE, 0, 0.0, top, w, bot - top);
 	// Divider border: highlighted on hover and while dragging.
 	const sx = w - 3.0f32 * s;
@@ -1188,11 +1314,18 @@ fn draw_sidebar(u: *ui, cv: *canvas, th: *theme::theme) void = {
 		const on = u.sb_mode == t.2;
 		const tw = text_w(u, cv, t.0) + 20.0f32 * s;
 		const tk = hover_k(u, t.1, over(u, tx, top, tw, hh));
-		if (tk > 0.01f32 && !on) {
+		if (th.retro) {
+			if (on) {
+				fill(ren, tx, top + 4.0f32 * s, tw, hh - 4.0f32 * s, mix(th.bg, WHITE, if (is_light(th)) 0.7f32 else 0.08f32), 1.0f32);
+				outline(ren, tx, top + 4.0f32 * s, tw, hh - 3.0f32 * s, edge(th), 1.0f32);
+			} else if (tk > 0.01f32) {
+				lit_box(ren, tx, top + 4.0f32 * s, tw, hh - 8.0f32 * s, th, 0.0f32);
+			};
+		} else if (tk > 0.01f32 && !on) {
 			fill(ren, tx, top, tw, hh, th.fg, 0.06f32 * tk);
 		};
 		draw_text(u, cv, t.0, tx + 10.0f32 * s, top + (hh - cv.lh) / 2.0f32, if (on) th.accent else th.fg, if (on) 1.0f32 else 0.8f32);
-		if (on) {
+		if (on && !th.retro) {
 			fill(ren, tx + 6.0f32 * s, top + hh - 2.0f32 * s, tw - 12.0f32 * s, 2.0f32 * s, th.accent, 1.0f32);
 		};
 		add_hit(u, t.1, 0, tx, top, tw, hh);
@@ -1251,12 +1384,18 @@ fn draw_sidebar(u: *ui, cv: *canvas, th: *theme::theme) void = {
 		const is_cur = e.path == u.file_path;
 		const is_sel = e.path == u.sel_path;
 		const hov = over(u, 0.0, y, w, row_h) && u.my >= list_top && !u.dragging;
-		if (is_sel) {
+		if (th.retro) {
+			if (is_sel || is_cur) {
+				lit_box(ren, rx, y, rw, row_h, th, 1.0f32);
+			} else if (hov) {
+				lit_box(ren, rx, y, rw, row_h, th, 0.0f32);
+			};
+		} else if (is_sel) {
 			rrect(u, ren, rx, y, rw, row_h, 6.0f32 * s, th.selection, 0.75f32);
 		} else if (hov) {
 			rrect(u, ren, rx, y, rw, row_h, 6.0f32 * s, th.fg, 0.07f32);
 		};
-		if (is_cur) {
+		if (is_cur && !th.retro) {
 			fill(ren, rx, y, rw, row_h, th.accent, 0.14f32);
 			fill(ren, rx, y + 4.0f32 * s, 3.0f32 * s, row_h - 8.0f32 * s, th.accent, 0.9f32);
 		};
@@ -1353,20 +1492,34 @@ fn draw_menu(u: *ui, cv: *canvas, th: *theme::theme) void = {
 			w = iw;
 		};
 	};
+	if (th.retro) {
+		// room for the icon gutter
+		w += 20.0f32 * s;
+	};
 	const ih = 32.0f32 * s;
 	const top = TOOLBAR_H * s;
 	const h = ((len(items) + nrec): f32) * ih + sep + 12.0f32 * s;
-	fill(ren, mx - 1.0f32, top - 1.0f32, w + 2.0f32, h + 2.0f32, th.accent, 0.3f32);
-	fill(ren, mx, top, w, h, panel_color(th, 0.10f32), 1.0f32);
+	if (th.retro) {
+		fill(ren, mx - 1.0f32, top - 1.0f32, w + 2.0f32, h + 2.0f32, edge(th), 1.0f32);
+		fill(ren, mx, top, w, h, mix(th.bg, WHITE, if (is_light(th)) 0.8f32 else 0.06f32), 1.0f32);
+		// icon gutter, like the classic menu
+		fill(ren, mx, top, 26.0f32 * s, h, mix(th.bg, th.fg, 0.05f32), 1.0f32);
+		fill(ren, mx + 26.0f32 * s, top, 1.0f32, h, edge(th), 0.5f32);
+	} else {
+		fill(ren, mx - 1.0f32, top - 1.0f32, w + 2.0f32, h + 2.0f32, th.accent, 0.3f32);
+		fill(ren, mx, top, w, h, panel_color(th, 0.10f32), 1.0f32);
+	};
 	const dim = mix(th.fg, th.bg, 0.45f32);
 	for (let i = 0z; i < len(items); i += 1) {
 		const y = top + 6.0f32 * s + (i: f32) * ih;
 		const hov = over(u, mx, y, w, ih);
-		if (hov) {
+		if (hov && th.retro) {
+			lit_box(ren, mx + 2.0f32 * s, y, w - 4.0f32 * s, ih, th, 1.0f32);
+		} else if (hov) {
 			fill(ren, mx, y, w, ih, th.accent, 0.2f32);
 		};
 		const ty = y + (ih - cv.lh) / 2.0f32;
-		draw_text(u, cv, items[i].label, mx + 16.0f32 * s, ty, th.fg, 1.0f32);
+		draw_text(u, cv, items[i].label, mx + (if (th.retro) 36.0f32 else 16.0f32) * s, ty, th.fg, 1.0f32);
 		const hint = if (items[i].act == action::OPACITY) fmt::asprintf("{}%", u.opacity_pct)! else strings::dup(items[i].hint)!;
 		defer free(hint);
 		const hw = text_w(u, cv, hint);
@@ -1380,11 +1533,13 @@ fn draw_menu(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	for (let i = 0z; i < nrec; i += 1) {
 		const y = top + 6.0f32 * s + ((len(items) + i): f32) * ih + sep;
 		const hov = over(u, mx, y, w, ih);
-		if (hov) {
+		if (hov && th.retro) {
+			lit_box(ren, mx + 2.0f32 * s, y, w - 4.0f32 * s, ih, th, 1.0f32);
+		} else if (hov) {
 			fill(ren, mx, y, w, ih, th.accent, 0.2f32);
 		};
 		const ty = y + (ih - cv.lh) / 2.0f32;
-		draw_text(u, cv, name_of_file(u.recent[i]), mx + 16.0f32 * s, ty, th.fg, 1.0f32);
+		draw_text(u, cv, name_of_file(u.recent[i]), mx + (if (th.retro) 36.0f32 else 16.0f32) * s, ty, th.fg, 1.0f32);
 		const hint = recent_hint(u.recent[i]);
 		const hw = text_w(u, cv, hint);
 		draw_text(u, cv, hint, mx + w - hw - 16.0f32 * s, ty, dim, 1.0f32);
@@ -1406,7 +1561,12 @@ fn draw_tabs(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	if (n == 0) {
 		return;
 	};
-	fill(ren, x0, y0, cv.w - x0, h, panel_color(th, 0.04f32), panel_alpha(th));
+	if (th.retro) {
+		vgrad(ren, x0, y0, cv.w - x0, h, bar_top(th), bar_bot(th), 1.0f32);
+		fill(ren, x0, y0 + h - 1.0f32, cv.w - x0, 1.0f32, edge(th), 1.0f32);
+	} else {
+		fill(ren, x0, y0, cv.w - x0, h, panel_color(th, 0.04f32), panel_alpha(th));
+	};
 	add_hit(u, action::NONE, 0, x0, y0, cv.w - x0, h);
 
 	const plus_w = 34.0f32 * s;
@@ -1440,7 +1600,21 @@ fn draw_tabs(u: *ui, cv: *canvas, th: *theme::theme) void = {
 		const th_h = h - 5.0f32 * s;
 		const active = i == u.tab_active;
 		const hov = over(u, x, top, w, th_h);
-		if (active) {
+		if (th.retro) {
+			// folder-style tabs: the open one is lifted and joins the page below
+			if (active) {
+				fill(ren, x, top - 2.0f32 * s, w - 2.0f32 * s, th_h + 2.0f32 * s, mix(th.bg, WHITE, if (is_light(th)) 0.55f32 else 0.04f32), 1.0f32);
+				outline(ren, x, top - 2.0f32 * s, w - 2.0f32 * s, th_h + 2.0f32 * s, edge(th), 1.0f32);
+				fill(ren, x + 1.0f32, top - 2.0f32 * s + 1.0f32, w - 2.0f32 * s - 2.0f32, 2.0f32 * s, th.accent, 1.0f32);
+				fill(ren, x + 1.0f32, y0 + h - 1.0f32, w - 2.0f32 * s - 2.0f32, 1.0f32, mix(th.bg, WHITE, if (is_light(th)) 0.55f32 else 0.04f32), 1.0f32);
+			} else {
+				vgrad(ren, x, top + 2.0f32 * s, w - 2.0f32 * s, th_h - 2.0f32 * s, mix(th.bg, th.fg, 0.04f32), mix(th.bg, th.fg, 0.14f32), 1.0f32);
+				outline(ren, x, top + 2.0f32 * s, w - 2.0f32 * s, th_h - 2.0f32 * s, edge(th), if (hov) 1.0f32 else 0.7f32);
+				if (hov) {
+					fill(ren, x + 1.0f32, top + 2.0f32 * s + 1.0f32, w - 2.0f32 * s - 2.0f32, 2.0f32 * s, th.accent, 0.8f32);
+				};
+			};
+		} else if (active) {
 			rrect(u, ren, x, top, w - 2.0f32 * s, th_h + 8.0f32 * s, 8.0f32 * s, panel_color(th, 0.12f32), 0.97f32);
 			fill(ren, x + 8.0f32 * s, y0 + h - 2.0f32 * s, w - 18.0f32 * s, 2.0f32 * s, th.accent, 1.0f32);
 		} else if (hov) {
@@ -1468,14 +1642,18 @@ fn draw_tabs(u: *ui, cv: *canvas, th: *theme::theme) void = {
 		const cx = x + w - closew - 4.0f32 * s;
 		const cy = y0 + h / 2.0f32 + 1.0f32 * s;
 		const chov = over(u, cx, top, closew + 4.0f32 * s, th_h);
-		if (chov) {
+		if (chov && th.retro) {
+			// the red close box of old windows
+			vgrad(ren, cx, cy - 9.0f32 * s, closew, 18.0f32 * s, theme::rgb { r = 224, g = 129, b = 112 }, theme::rgb { r = 181, g = 58, b = 42 }, 1.0f32);
+			outline(ren, cx, cy - 9.0f32 * s, closew, 18.0f32 * s, BLACK, 0.5f32);
+		} else if (chov) {
 			rrect(u, ren, cx, cy - 9.0f32 * s, closew, 18.0f32 * s, 6.0f32 * s, th.accent, 0.28f32);
 		};
 		if (u.tab_mod[i] && !hov && !chov) {
 			rrect(u, ren, cx + closew / 2.0f32 - 3.5f32 * s, cy - 3.5f32 * s, 7.0f32 * s, 7.0f32 * s, 3.5f32 * s, th.accent, 1.0f32);
 		} else if (hov || chov || active) {
 			const cw2 = text_w(u, cv, "×");
-			draw_text(u, cv, "×", cx + (closew - cw2) / 2.0f32, ty0, if (chov) th.fg else dim, 1.0f32);
+			draw_text(u, cv, "×", cx + (closew - cw2) / 2.0f32, ty0, if (chov && th.retro) WHITE else if (chov) th.fg else dim, 1.0f32);
 		};
 		add_hit(u, action::TAB_CLOSE, i, cx, top, closew + 4.0f32 * s, th_h);
 		x += w;
@@ -1502,6 +1680,13 @@ fn draw_toast(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	const h = cv.lh + 16.0f32 * s;
 	const x = (cv.w - w) / 2.0f32;
 	const y = cv.h - STATUS_H * s - h - 18.0f32 * s - (1.0f32 - a) * 8.0f32 * s;
+	if (th.retro) {
+		// the pale yellow tooltip of old Windows
+		fill(cv.ren, x, y - 2.0f32 * s, w, h, theme::rgb { r = 255, g = 255, b = 225 }, a);
+		outline(cv.ren, x, y - 2.0f32 * s, w, h, theme::rgb { r = 118, g = 118, b = 118 }, a);
+		draw_text(u, cv, u.toast, x + 18.0f32 * s, y - 2.0f32 * s + 8.0f32 * s, theme::rgb { r = 26, g = 26, b = 26 }, a);
+		return;
+	};
 	rrect(u, cv.ren, x, y - 2.0f32 * s, w, h, 12.0f32 * s, panel_color(th, 0.14f32), 0.97f32 * a);
 	draw_text(u, cv, u.toast, x + 18.0f32 * s, y - 2.0f32 * s + 8.0f32 * s, th.fg, a);
 };
@@ -1538,15 +1723,41 @@ fn draw_prompt(u: *ui, cv: *canvas, th: *theme::theme, idle_ms: u64) void = {
 	const bx = (cv.w - bw) / 2.0f32;
 	const by = cv.h * (if (u.list_on) 0.16f32 else 0.28f32) + (1.0f32 - k) * 16.0f32 * s;
 	add_hit(u, action::NONE, 0, bx, by, bw, bh);
-	rrect(u, ren, bx - 1.5f32 * s, by - 1.5f32 * s, bw + 3.0f32 * s, bh + 3.0f32 * s, 15.0f32 * s, th.accent, 0.45f32 * k);
-	rrect(u, ren, bx, by, bw, bh, 14.0f32 * s, panel_color(th, 0.08f32), k);
-	draw_text(u, cv, u.prompt_title, bx + 22.0f32 * s, by + 14.0f32 * s, th.accent, k);
+	if (th.retro) {
+		// a window of the old kind: dark edge, blue title bar, red close box
+		const tbh = 34.0f32 * s;
+		fill(ren, bx - 1.0f32, by - 1.0f32, bw + 2.0f32, bh + 2.0f32, BLACK, 0.6f32 * k);
+		fill(ren, bx, by, bw, bh, mix(th.bg, WHITE, if (is_light(th)) 0.6f32 else 0.05f32), k);
+		vgrad(ren, bx, by, bw, tbh, chrome_top(th), chrome_bot(th), k);
+		fill(ren, bx, by, bw, 1.0f32, WHITE, 0.3f32 * k);
+		draw_text(u, cv, u.prompt_title, bx + 14.0f32 * s, by + (tbh - cv.lh) / 2.0f32, chrome_fg(th), k);
+		const cbw = 46.0f32 * s;
+		const cbx = bx + bw - cbw - 6.0f32 * s;
+		const cby = by + 5.0f32 * s;
+		const cbh = 22.0f32 * s;
+		const chk = hover_k(u, action::PROMPT_CANCEL, over(u, cbx, cby, cbw, cbh));
+		vgrad(ren, cbx, cby, cbw, cbh, mix(theme::rgb { r = 224, g = 129, b = 112 }, WHITE, 0.25f32 * chk),
+			mix(theme::rgb { r = 181, g = 58, b = 42 }, WHITE, 0.2f32 * chk), k);
+		outline(ren, cbx, cby, cbw, cbh, BLACK, 0.55f32 * k);
+		const xw = text_w(u, cv, "×");
+		draw_text(u, cv, "×", cbx + (cbw - xw) / 2.0f32, cby + (cbh - cv.lh) / 2.0f32, WHITE, k);
+		add_hit(u, action::PROMPT_CANCEL, 0, cbx, cby, cbw, cbh);
+	} else {
+		rrect(u, ren, bx - 1.5f32 * s, by - 1.5f32 * s, bw + 3.0f32 * s, bh + 3.0f32 * s, 15.0f32 * s, th.accent, 0.45f32 * k);
+		rrect(u, ren, bx, by, bw, bh, 14.0f32 * s, panel_color(th, 0.08f32), k);
+		draw_text(u, cv, u.prompt_title, bx + 22.0f32 * s, by + 14.0f32 * s, th.accent, k);
+	};
 
 	const fx = bx + 20.0f32 * s;
 	const fy = by + 50.0f32 * s;
 	const fw = bw - 40.0f32 * s;
 	const fh = 38.0f32 * s;
-	rrect(u, ren, fx, fy, fw, fh, 9.0f32 * s, mix(th.bg, th.fg, 0.14f32), k);
+	if (th.retro) {
+		fill(ren, fx, fy, fw, fh, mix(th.bg, WHITE, if (is_light(th)) 0.9f32 else 0.0f32), k);
+		outline(ren, fx, fy, fw, fh, edge(th), k);
+	} else {
+		rrect(u, ren, fx, fy, fw, fh, 9.0f32 * s, mix(th.bg, th.fg, 0.14f32), k);
+	};
 
 	const clip = irect { x = (fx + 8.0f32 * s): int, y = fy: int, w = (fw - 16.0f32 * s): int, h = fh: int };
 	sdl_set_render_clip_rect(ren, &clip);
@@ -1821,7 +2032,12 @@ fn draw_field(
 	if (focused) {
 		rrect(u, ren, fx - 1.0f32 * s, fy - 1.0f32 * s, fw + 2.0f32 * s, fh + 2.0f32 * s, 9.0f32 * s, th.accent, 0.55f32 * k);
 	};
-	rrect(u, ren, fx, fy, fw, fh, 8.0f32 * s, mix(th.bg, th.fg, 0.14f32), k);
+	if (th.retro) {
+		fill(ren, fx, fy, fw, fh, mix(th.bg, WHITE, if (is_light(th)) 0.9f32 else 0.0f32), k);
+		outline(ren, fx, fy, fw, fh, if (focused) th.accent else edge(th), k);
+	} else {
+		rrect(u, ren, fx, fy, fw, fh, 8.0f32 * s, mix(th.bg, th.fg, 0.14f32), k);
+	};
 	add_hit(u, act, 0, fx, fy, fw, fh);
 	const clip = irect { x = (fx + 6.0f32 * s): int, y = fy: int, w = (fw - 12.0f32 * s): int, h = fh: int };
 	sdl_set_render_clip_rect(ren, &clip);
@@ -1948,6 +2164,7 @@ fn ui_draw(
 	aspect: f32,
 	idle_ms: u64,
 ) bool = {
+	u.retro = th.retro;
 	draw_sidebar(u, cv, th);
 	draw_toolbar(u, cv, th);
 	draw_tabs(u, cv, th);

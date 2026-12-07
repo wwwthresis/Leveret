@@ -30,6 +30,8 @@ export type theme = struct {
 	source: []u8,
 	// Fixed Hearth palette: the Caelestia scheme is ignored.
 	hearth: bool,
+	// Old-desktop look: bevels, gradients, square corners, instant motion (`style = retro`).
+	retro: bool,
 	// Name of the chosen theme ("default" follows the system scheme).
 	name: str,
 	// A built-in or file theme is active: the Caelestia scheme is ignored.
@@ -53,6 +55,7 @@ export fn new() theme = {
 		path = "",
 		source = [],
 		hearth = false,
+		retro = false,
 		name = strings::dup("default")!,
 		fixed = false,
 		file = "",
@@ -139,6 +142,7 @@ export fn apply_scheme(th: *theme, src: []u8) bool = {
 // Hearth: warm dark brown, amber for focus, pine and cranberry in the code.
 export fn use_hearth(th: *theme) void = {
 	th.hearth = true;
+	th.retro = false;
 	th.bg = rgb { r = 30, g = 23, b = 20 };
 	th.fg = rgb { r = 240, g = 228, b = 208 };
 	th.accent = rgb { r = 237, g = 170, b = 72 };
@@ -183,6 +187,7 @@ selection = cfdcf7
 ` },
 	// Old-web and Windows 7 era: pale blue-grey chrome, link blue, Visual Studio 2010 code colors.
 	builtin { name = "retro", text = `
+style = retro
 bg = f4f6f9
 fg = 222222
 accent = 4a76a8
@@ -200,6 +205,7 @@ syntax.attribute = 2b91af
 syntax.key = 2b587a
 ` },
 	builtin { name = "retro-dark", text = `
+style = retro
 bg = 1c2733
 fg = d4dce6
 accent = 5b9bd5
@@ -293,6 +299,7 @@ fn defaults(th: *theme) void = {
 	th.accent = rgb { r = 130, g = 170, b = 255 };
 	th.selection = rgb { r = 60, g = 72, b = 112 };
 	th.hearth = false;
+	th.retro = false;
 	palette(th, []);
 };
 
@@ -344,6 +351,11 @@ fn apply_text(th: *theme, src: []u8, allow_base: bool) bool = {
 		defaults(th);
 	};
 	th.fixed = true;
+	match (lookup(text, "style")) {
+	case let v: str =>
+		th.retro = v == "retro";
+	case void => void;
+	};
 	let moved = false;
 	match (lookup_color(text, "bg")) {
 	case let c: rgb =>
@@ -905,7 +917,12 @@ export fn palette(th: *theme, src: []u8) void = {
 		assert(select(&th, builtins[i].name, ""));
 	};
 	assert(select(&th, "retro", ""));
+	assert(th.retro);
 	assert(th.bg.r > 0xe0 && th.syn[1].b == 0xff);
 	assert(select(&th, "retro-dark", ""));
 	assert(th.bg.r < 0x40 && th.syn[7].g == 0x99);
+	assert(th.retro);
+	// the look follows the theme, and a theme based on retro keeps it
+	assert(apply_text(&th, strings::toutf8("base = retro\naccent = ff0000\n"), true) && th.retro);
+	assert(select(&th, "nord", "") && !th.retro);
 };

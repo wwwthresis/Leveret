@@ -137,3 +137,21 @@ fn find_font(configured: str) (str | void) = {
 	};
 	return void;
 };
+
+// Sans fonts for the retro look: DejaVu Sans is the closest common cousin of Verdana.
+const ui_font_candidates: [_]str = [
+	"/usr/share/fonts/TTF/DejaVuSans.ttf",
+	"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+	"/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+	"/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+	"/usr/share/fonts/noto/NotoSans-Regular.ttf",
+];
+
+fn find_ui_font() (str | void) = {
+	for (let i = 0z; i < len(ui_font_candidates); i += 1) {
+		if (os::exists(ui_font_candidates[i])) {
+			return ui_font_candidates[i];
+		};
+	};
+	return void;
+};

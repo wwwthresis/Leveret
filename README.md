@@ -198,6 +198,13 @@ syntax.keyword = bb9af7
 syntax.comment = 565f89
 ```
 
+`retro` and `retro-dark` change more than colors: a theme with `style = retro` redraws the interface
+the way old desktop programs looked, with a blue gradient toolbar, beveled buttons, folder-style tabs,
+square corners, a classic menu with an icon gutter, dialogs with a title bar and a red close box,
+a yellow tooltip for messages, a sans UI font (DejaVu Sans when installed), and no animations:
+the caret and scrolling move instantly and the seasonal greeting is off. Add `style = retro` to
+your own theme file, or use `base = retro`, to get the same look with your colors.
+
 Colors are six hex digits (a leading `#` is fine). Keys: `bg`, `fg`, `accent`, `selection`, and
 `syntax.<kind>` for `plain`, `keyword`, `type`, `function`, `string`, `escape`, `number`,
 `comment`, `constant`, `operator`, `attribute` and `key`. Anything left out comes from the base,
