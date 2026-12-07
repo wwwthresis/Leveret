@@ -126,6 +126,11 @@ fn draw_git_panel(u: *ui, cv: *canvas, th: *theme::theme, w: f32, top: f32, bot:
 	const side = irect { x = 0, y = top: int, w = w: int, h = (bot - top): int };
 	const pad = 12.0f32 * s;
 	const inner = w - 2.0f32 * pad - 3.0f32 * s;
+	// A clip rectangle with a negative width means "no clip" to SDL, so a sidebar that is
+	// almost closed must not get as far as the message field.
+	if (inner < 8.0f32 * s) {
+		return;
+	};
 	let y = top + 6.0f32 * s;
 
 	// Branch and how far it is from its upstream.
@@ -318,7 +323,7 @@ fn draw_git_panel(u: *ui, cv: *canvas, th: *theme::theme, w: f32, top: f32, bot:
 			const tag = git_letter(st);
 			draw_text(u, cv, tag, pad, ty, git_color(st), 1.0f32);
 			const name = paths::basename(strings::trimsuffix(c.path, "/"));
-			const rc = irect { x = (pad + 18.0f32 * s): int, y = ry: int, w = (bx2 - pad - 18.0f32 * s): int, h = row_h: int };
+			const rc = irect { x = (pad + 18.0f32 * s): int, y = ry: int, w = (if (bx2 - pad - 18.0f32 * s < 1.0f32) 1.0f32 else bx2 - pad - 18.0f32 * s): int, h = row_h: int };
 			sdl_set_render_clip_rect(ren, &rc);
 			const label = if (strings::hassuffix(c.path, "/"))
 				fmt::asprintf("{}/", name)!
