@@ -677,7 +677,7 @@ fn ui_mouse_down(u: *ui, x: f32, y: f32) action = {
 		};
 		return action::TREE_ROW;
 	case action::TAB_SELECT, action::TAB_CLOSE, action::OPEN_RECENT,
-			action::GIT_ROW, action::GIT_STAGE_ONE, action::GIT_UNSTAGE_ONE =>
+			action::GIT_ROW, action::GIT_STAGE_ONE, action::GIT_UNSTAGE_ONE, action::LIST_ROW =>
 		u.menu = action::NONE;
 		u.picked = h.arg;
 		return h.act;

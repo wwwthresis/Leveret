@@ -122,6 +122,8 @@ fn draw_git_panel(u: *ui, cv: *canvas, th: *theme::theme, w: f32, top: f32, bot:
 		draw_text(u, cv, msg, (w - text_w(u, cv, msg)) / 2.0f32, top + 28.0f32 * s, dim, 1.0f32);
 		return;
 	};
+	// the sidebar's own clip, put back after the message field has used its own
+	const side = irect { x = 0, y = top: int, w = w: int, h = (bot - top): int };
 	const pad = 12.0f32 * s;
 	const inner = w - 2.0f32 * pad - 3.0f32 * s;
 	let y = top + 6.0f32 * s;
@@ -187,7 +189,7 @@ fn draw_git_panel(u: *ui, cv: *canvas, th: *theme::theme, w: f32, top: f32, bot:
 			};
 		};
 	};
-	sdl_set_render_clip_rect(ren, null);
+	sdl_set_render_clip_rect(ren, &side);
 	y += mh + 8.0f32 * s;
 
 	// Commit.
