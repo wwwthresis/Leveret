@@ -569,9 +569,18 @@ export fn set_cursor(e: *editor, pos: size, extend: bool) void = {
 	if (p > e.buf.length) {
 		p = e.buf.length;
 	};
-	e.cur = p;
+	e.cur = snap(&e.buf, p);
 	settle(e, extend);
 	sync_col(e);
+};
+
+// Moves an offset back to the start of the character it points into.
+fn snap(b: *buffer::buffer, p: size) size = {
+	let q = p;
+	for (q > 0 && q < b.length && (buffer::byte_at(b, q) & 0xc0) == 0x80) {
+		q -= 1;
+	};
+	return q;
 };
 
 // Selects [from, to): the cursor ends up at `to`.
@@ -581,7 +590,7 @@ export fn set_selection(e: *editor, from: size, to: size) void = {
 	if (a > e.buf.length) {
 		a = e.buf.length;
 	};
-	e.anchor = a;
+	e.anchor = snap(&e.buf, a);
 };
 
 fn is_word_byte(c: u8) bool = {
