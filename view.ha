@@ -17,8 +17,8 @@ def CARET_W: f32 = 2.0;
 let tab_width: size = 4;
 
 // Animation speeds (1/s) and durations (s).
-def SCROLL_RATE: f32 = 16.0;
-def SCROLL_X_RATE: f32 = 20.0;
+def SCROLL_OMEGA: f32 = 13.0;
+def SCROLL_X_OMEGA: f32 = 16.0;
 def SLIDE_RATE: f32 = 26.0;
 def VSHIFT_RATE: f32 = 18.0;
 def POP_SECONDS: f32 = 0.16;
@@ -139,6 +139,20 @@ type view = struct {
 	scroll_y: f32,
 	target_x: f32,
 	target_y: f32,
+	// The main editor has a scrollbar (bars) and maybe a minimap; hot and drag: what the pointer
+	// is over and what it holds.
+	bars: bool,
+	map_on: bool,
+	hot: u8,
+	drag: u8,
+	drag_off: f32,
+	mm_raw: []u8,
+	mm_tmp: []syntax::span,
+	mm_verts: []vertex,
+	mm_idx: []int,
+	// Scroll speeds (px/s) for the springs.
+	vel_x: f32,
+	vel_y: f32,
 	// Scroll offset over the last frame: the blur is computed from it.
 	blur_dy: f32,
 
@@ -210,6 +224,17 @@ fn view_new() view = {
 		scroll_y = 0.0,
 		target_x = 0.0,
 		target_y = 0.0,
+		vel_x = 0.0,
+		vel_y = 0.0,
+		bars = false,
+		map_on = true,
+		hot = 0,
+		drag = 0,
+		drag_off = 0.0,
+		mm_raw = [],
+		mm_tmp = [],
+		mm_verts = [],
+		mm_idx = [],
 		blur_dy = 0.0,
 		caret = caret,
 		caret_rate = rate,
@@ -303,6 +328,10 @@ fn view_finish(v: *view) void = {
 	free(v.raw);
 	free(v.scratch);
 	free(v.verts);
+	free(v.mm_raw);
+	free(v.mm_tmp);
+	free(v.mm_verts);
+	free(v.mm_idx);
 	free(v.states);
 	free(v.tmp);
 	free(v.find_query);
@@ -789,7 +818,7 @@ fn follow(v: *view, cv: *canvas, cx: f32, cy: f32, rows: size, left: f32) void =
 		v.target_y = cy + lh + off - view_h;
 	};
 
-	const view_w = cv.w - left - v.pad_x * cv.scale;
+	const view_w = cv.w - bars_w(v, cv) - left - v.pad_x * cv.scale;
 	const so = 3.0f32 * lh;
 	if (cx < v.target_x + so) {
 		v.target_x = cx - so;
@@ -897,7 +926,7 @@ fn draw_mascot(v: *view, cv: *canvas, th: *theme::theme) void = {
 		const small = 140.0f32 * cv.scale;
 		const big = 260.0f32 * cv.scale;
 		const msize = small + (big - small) * k;
-		const corner_x = cv.ox + cv.w - small / 2.0f32 - 28.0f32 * cv.scale;
+		const corner_x = cv.ox + cv.w - bars_w(v, cv) - small / 2.0f32 - 28.0f32 * cv.scale;
 		const corner_y = cv.oy + cv.h - small / 2.0f32 - 22.0f32 * cv.scale;
 		const x = corner_x + (cv.ox + cv.w / 2.0f32 - corner_x) * k;
 		const y = corner_y + (cv.oy + cv.h / 2.0f32 - corner_y) * k;
@@ -1079,9 +1108,9 @@ fn view_frame(
 	// Animation steps. The retro look has none: everything lands at once.
 	const dt = if (th.retro) 10.0f32 else dt;
 	const old_y = v.scroll_y;
-	v.scroll_y = anim::approach(v.scroll_y, v.target_y, SCROLL_RATE, dt, 0.05f32);
+	v.scroll_y = anim::spring(v.scroll_y, &v.vel_y, v.target_y, SCROLL_OMEGA, dt, 0.05f32);
 	v.blur_dy = v.scroll_y - old_y;
-	v.scroll_x = anim::approach(v.scroll_x, v.target_x, SCROLL_X_RATE, dt, 0.05f32);
+	v.scroll_x = anim::spring(v.scroll_x, &v.vel_x, v.target_x, SCROLL_X_OMEGA, dt, 0.05f32);
 
 	if (v.fx_pop < 1.0f32) {
 		v.fx_pop = anim::clamp01(v.fx_pop + dt / POP_SECONDS);
@@ -1111,7 +1140,7 @@ fn view_frame(
 	const clip = irect {
 		x = mx: int,
 		y = (cv.oy + v.pad_y * cv.scale / 2.0f32): int,
-		w = (cv.w - (gw + 10.0f32 * cv.scale) - v.pad_x * cv.scale + CARET_W * cv.scale): int,
+		w = (cv.w - bars_w(v, cv) - (gw + 10.0f32 * cv.scale) - v.pad_x * cv.scale + CARET_W * cv.scale): int,
 		h = (cv.h - v.pad_y * cv.scale): int,
 	};
 	sdl_set_render_clip_rect(ren, &clip);
@@ -1226,7 +1255,7 @@ fn view_frame(
 
 		// Soft highlight of the line with the caret (not while selecting).
 		if (line == cur_line && sel_lo == sel_hi) {
-			const hl = frect { x = cv.ox, y = ry, w = cv.w, h = lh };
+			const hl = frect { x = cv.ox, y = ry, w = cv.w - bars_w(v, cv), h = lh };
 			sdl_set_render_draw_color(ren, th.fg.r, th.fg.g, th.fg.b, 12);
 			sdl_render_fill_rect(ren, &hl);
 		};
@@ -1313,6 +1342,7 @@ fn view_frame(
 	sdl_render_fill_rect(ren, &dv);
 
 	sdl_set_render_clip_rect(ren, null);
+	draw_bars(v, cv, ed, th, cur_line);
 
 	// Is the next frame needed immediately?
 	let moving = false;
@@ -1348,6 +1378,8 @@ fn view_reset(v: *view) void = {
 	v.scroll_y = 0.0;
 	v.target_x = 0.0;
 	v.target_y = 0.0;
+	v.vel_x = 0.0;
+	v.vel_y = 0.0;
 	v.have_goal = false;
 	v.last_cur = 0;
 	v.seen_serial = 0;

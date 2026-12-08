@@ -274,10 +274,12 @@ fn zoom_to(a: *app, pt: f32) void = {
 		const k = (ttf_get_font_line_skip(nf): f32) / old;
 		a.v.scroll_y *= k;
 		a.v.target_y *= k;
+		a.v.vel_y *= k;
 		a.v.scroll_x *= k;
 		a.v.target_x *= k;
 		a.v2.scroll_y *= k;
 		a.v2.target_y *= k;
+		a.v2.vel_y *= k;
 		a.v2.scroll_x *= k;
 		a.v2.target_x *= k;
 		invalidate_views(a);
@@ -2056,6 +2058,10 @@ export fn main() void = {
 	};
 	lsp_configure(&a.l, &cfg);
 	git_configure(&a, cfg.git, cfg.git_blame);
+	a.v.bars = true;
+	a.v2.bars = true;
+	a.v.map_on = cfg.minimap;
+	a.v2.map_on = cfg.minimap;
 	append(a.docs, new_doc(ed, ""))!;
 	a.close_armed = len(a.docs);
 	view_set_mascot(&a.v, load_mascot(ren));
@@ -2194,6 +2200,12 @@ export fn main() void = {
 						pic_move(pv, mxp, myp);
 					case null => void;
 					};
+					a.v.hot = if (a.gv.active || ui_modal(&a.u) || in_other_pane(&a, mxp)) 0u8
+						else bars_hit(&a.v, &a.ecv, mxp, myp);
+					if (a.v.drag != 0) {
+						bars_move(&a.v, &a.ecv, &cur(&a).ed, myp);
+						a.last_input = sdl_get_ticks();
+					};
 					if (a.dragging_text) {
 						const pos = view_hit(&a.v, &a.ecv, &cur(&a).ed, mxp, myp);
 						editor::set_cursor(&cur(&a).ed, pos, true);
@@ -2212,8 +2224,10 @@ export fn main() void = {
 						} else {
 							if (in_other_pane(&a, mxp)) {
 								swap_panes(&a);
+								editor_click(&a, mxp, myp, m.clicks);
+							} else if (cur(&a).pic != null || !bars_down(&a.v, &a.ecv, &cur(&a).ed, mxp, myp)) {
+								editor_click(&a, mxp, myp, m.clicks);
 							};
-							editor_click(&a, mxp, myp, m.clicks);
 						};
 					} else {
 						run_action(&a, act);
@@ -2222,6 +2236,7 @@ export fn main() void = {
 					tpanel_up(&a.term);
 					ui_mouse_up(&a.u);
 					a.dragging_text = false;
+					a.v.drag = 0;
 					match (cur(&a).pic) {
 					case let pv: *picview =>
 						pv.drag = false;

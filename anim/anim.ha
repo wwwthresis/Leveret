@@ -50,6 +50,23 @@ export fn approach(cur: f32, target: f32, rate: f32, dt: f32, eps: f32) f32 = {
 	return next;
 };
 
+// One step of a critically damped spring: it starts gently, never overshoots, and the speed
+// carries over when the target moves again (a wheel spun in a row feels like one motion).
+export fn spring(cur: f32, vel: *f32, target: f32, omega: f32, dt: f32, eps: f32) f32 = {
+	const x = omega * dt;
+	// e^-x without libm, same rational form as decay_factor
+	const e = 1.0f32 / (1.0f32 + x + x * x / 2.0f32 + x * x * x / 6.0f32);
+	const d = cur - target;
+	const t = (*vel + omega * d) * dt;
+	const next = target + (d + t) * e;
+	*vel = (*vel - omega * t) * e;
+	if (absf(target - next) < eps && absf(*vel) < eps * 8.0f32) {
+		*vel = 0.0f32;
+		return target;
+	};
+	return next;
+};
+
 // ---- cursor blink ----
 // 1000 ms cycle: 450 lit, 150 fading out, 250 off, 150 fading back in.
 
@@ -221,4 +238,21 @@ export fn blur_samples(dy: f32) int = {
 	assert(blur_samples(9.0) == 4);
 	assert(blur_samples(500.0) == 8);
 	assert(blur_samples(-500.0) == 8);
+};
+
+@test fn spring_settles_without_overshoot() void = {
+	let v = 0.0f32;
+	let x = 0.0f32;
+	let peak = 0.0f32;
+	for (let i = 0z; i < 200; i += 1) {
+		x = spring(x, &v, 100.0f32, 14.0f32, 0.016f32, 0.05f32);
+		if (x > peak) {
+			peak = x;
+		};
+	};
+	assert(x == 100.0f32 && v == 0.0f32);
+	assert(peak <= 100.0f32);
+	// one huge step (animations off) lands at once
+	let v2 = 0.0f32;
+	assert(spring(0.0f32, &v2, 50.0f32, 14.0f32, 10.0f32, 0.05f32) == 50.0f32);
 };

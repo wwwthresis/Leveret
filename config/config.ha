@@ -26,6 +26,8 @@ export type config = struct {
 	// Git marks in the tree and gutter, and the blame text after the cursor line.
 	git: bool,
 	git_blame: bool,
+	// Code minimap next to the scrollbar.
+	minimap: bool,
 	// `lsp.<language> = command` overrides; an empty command switches that language off.
 	servers: []server,
 	// Lines that couldn't be understood, for the caller to report.
@@ -47,6 +49,7 @@ export fn new() config = config {
 	lsp = true,
 	git = true,
 	git_blame = true,
+	minimap = true,
 	servers = [],
 	problems = [],
 };
@@ -265,6 +268,15 @@ fn set(c: *config, key: str, val: str) bool = {
 		case =>
 			return false;
 		};
+	case "minimap" =>
+		switch (val) {
+		case "true", "yes", "on" =>
+			c.minimap = true;
+		case "false", "no", "off" =>
+			c.minimap = false;
+		case =>
+			return false;
+		};
 	case "git.blame" =>
 		switch (val) {
 		case "true", "yes", "on" =>
@@ -375,7 +387,7 @@ fn set(c: *config, key: str, val: str) bool = {
 @test fn git_keys() void = {
 	let c = new();
 	defer finish(&c);
-	assert(c.git && c.git_blame);
+	assert(c.git && c.git_blame && c.minimap);
 	parse(&c, "git = off\ngit.blame = no\ngit.blame = maybe");
 	assert(!c.git && !c.git_blame);
 	assert(len(c.problems) == 1);
