@@ -412,6 +412,21 @@ fn split_toggle(a: *app) void = {
 	swap_panes(a);
 };
 
+// The pointer is on the scrollbar or the minimap of either pane (they are not text).
+fn over_bars(a: *app) bool = {
+	if (ui_modal(&a.u) || cur(a).pic != null) {
+		return false;
+	};
+	if (a.v.drag != 0 || bars_hit(&a.v, &a.ecv, a.u.mx, a.u.my) != 0) {
+		return true;
+	};
+	if (split_live(a)) {
+		const ocv = pane_canvas(a, !a.right);
+		return bars_hit(&a.v2, &ocv, a.u.mx, a.u.my) != 0;
+	};
+	return false;
+};
+
 // A click or the wheel at x belongs to the pane not in focus.
 fn in_other_pane(a: *app, x: f32) bool = {
 	if (!split_live(a)) {
@@ -2466,6 +2481,8 @@ export fn main() void = {
 		let ck = ui_cursor_kind(&a.u);
 		if (a.gv.active) {
 			ck = graph_cursor(&a, ck);
+		} else if (ck == CURSOR_TEXT && over_bars(&a)) {
+			ck = CURSOR_DEFAULT;
 		};
 		apply_cursor(&a, ck);
 		sdl_render_present(ren);
