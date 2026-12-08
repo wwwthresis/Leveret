@@ -1,6 +1,6 @@
 # Maintainer: wwwthresis
 pkgname=leveret
-pkgver=1.4
+pkgver=1.5
 pkgrel=1
 pkgdesc='A cozy code editor with a live code graph, written in Hare'
 arch=(x86_64 aarch64)
@@ -19,7 +19,7 @@ optdepends=(
 	'typescript-language-server: TypeScript and JavaScript'
 )
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
-# fill in with `updpkgsums` once the v1.4 tag exists
+# fill in with `updpkgsums` once the v1.5 tag exists
 sha256sums=('SKIP')
 
 build() {
