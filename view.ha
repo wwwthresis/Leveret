@@ -52,6 +52,8 @@ type row_cache = struct {
 	// Colored pieces covering the whole row, and the lexer state the row was built with.
 	spans: []pspan,
 	sstate: u8,
+	// Graph only: the frame the row was last drawn in.
+	stamp: size,
 };
 
 // Everything needed to draw one frame, except the animation state.
@@ -339,6 +341,7 @@ fn fit_rows(v: *view, n: size) void = {
 			valid = false,
 			spans = [],
 			sstate = 0,
+			stamp = 0,
 		})!;
 	};
 };

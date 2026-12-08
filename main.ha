@@ -2303,6 +2303,7 @@ export fn main() void = {
 						a.gv.scale = ns;
 						view_invalidate(&a.gv.pv);
 						view_invalidate(&a.gv.edv);
+						atlas_drop(&a.gv);
 						if (a.gv.built) {
 							gview_resize(&a.gv);
 						};

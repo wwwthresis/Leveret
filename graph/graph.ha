@@ -105,11 +105,23 @@ export type graph = struct {
 	pairs: []filepair,
 	// Frames ordered by their left edge; stays almost sorted between steps.
 	order: []size,
+	// Links of every node (indices into edges): adj[adj_at[i]..adj_at[i + 1]].
+	adj: []size,
+	adj_at: []size,
+	// Links between shown files by direction (sorted), and the number of shown links.
+	flinks: []filelink,
+	links: size,
 };
 
 export type filepair = struct {
 	a: size,
 	b: size,
+	w: f32,
+};
+
+export type filelink = struct {
+	from: size,
+	to: size,
 	w: f32,
 };
 
@@ -134,6 +146,10 @@ export fn new() graph = graph {
 	group_names = [],
 	pairs = [],
 	order = [],
+	adj = [],
+	adj_at = [],
+	flinks = [],
+	links = 0,
 };
 
 fn free_source(s: *source) void = {
@@ -163,6 +179,9 @@ export fn finish(g: *graph) void = {
 	free(g.files);
 	free(g.pairs);
 	free(g.order);
+	free(g.adj);
+	free(g.adj_at);
+	free(g.flinks);
 };
 
 // ---- characters ----
@@ -798,10 +817,18 @@ export fn reindex_file(g: *graph, fi: size, src: []u8) void = {
 	let old: []node = [];
 	defer free(old);
 	let kept: []node = [];
+	// Where every node goes: the others close the gap, the nodes of the file come last.
+	let remap: []size = [];
+	defer free(remap);
+	let mine: []size = [];
+	defer free(mine);
 	for (let i = 0z; i < len(g.nodes); i += 1) {
 		if (g.nodes[i].file == fi) {
+			append(mine, i)!;
+			append(remap, 0z)!;
 			append(old, g.nodes[i])!;
 		} else {
+			append(remap, len(kept))!;
 			append(kept, g.nodes[i])!;
 		};
 	};
@@ -843,11 +870,24 @@ export fn reindex_file(g: *graph, fi: size, src: []u8) void = {
 			nd.hidden = nd.off || g.focused;
 		};
 	};
+	// Same names in the same order (the usual edit of a body): only this file is read again.
+	let same = len(old) == len(g.nodes) - first;
+	for (let j = 0z; same && j < len(old); j += 1) {
+		same = old[j].name == g.nodes[first + j].name;
+	};
 	for (let j = 0z; j < len(old); j += 1) {
 		free(old[j].name);
 	};
-	link(g);
+	if (same) {
+		for (let j = 0z; j < len(mine); j += 1) {
+			remap[mine[j]] = first + j;
+		};
+		relink(g, remap, first);
+	} else {
+		link(g);
+	};
 	place_new(g);
+	build_pairs(g);
 };
 
 export fn refresh(g: *graph) void = recompute(g);
@@ -873,23 +913,14 @@ fn short_name(n: str) str = {
 	return strings::fromutf8_unsafe(b[s..]);
 };
 
-// Builds the edges: node A is linked to node B when the code of A mentions the name of B.
-export fn link(g: *graph) void = {
-	delete(g.edges[..]);
+// Open-addressing table of node indices by short name (len(nodes) means empty).
+fn name_table(g: *graph) []size = {
 	const n = len(g.nodes);
-	for (let i = 0z; i < n; i += 1) {
-		g.nodes[i].deg = 0;
-	};
-	if (n == 0) {
-		return;
-	};
 	let cap = 16z;
 	for (cap < n * 4) {
 		cap *= 2;
 	};
-	// Open-addressing table of node indices (n means empty).
 	let table: []size = alloc([n...], cap)!;
-	defer free(table);
 	for (let i = 0z; i < n; i += 1) {
 		const nm = short_name(g.nodes[i].name);
 		if (len(nm) < 2) {
@@ -901,68 +932,156 @@ export fn link(g: *graph) void = {
 		};
 		table[h] = i;
 	};
-	let stamp: []size = alloc([0z...], n)!;
-	defer free(stamp);
-	let cand: []size = [];
-	defer free(cand);
+	return table;
+};
 
-	for (let i = 0z; i < n; i += 1) {
-		const nd = &g.nodes[i];
-		const f = &g.files[nd.file];
-		let p = nd.start;
-		const end = nd.end;
-		for (p < end) {
-			if (!is_start(f.src[p]) || (p > 0 && is_ident(f.src[p - 1])) || !is_code(f.mask, p)) {
-				p += 1;
-				continue;
-			};
-			let q = p;
-			for (q < end && is_ident(f.src[q])) {
-				q += 1;
-			};
-			const tok_start = p;
-			p = q;
-			if (tok_start < nd.name_at + len(strings::toutf8(nd.name)) && tok_start >= nd.name_at) {
-				continue;
-			};
-			const w = strings::fromutf8_unsafe(f.src[tok_start..q]);
-			if (len(w) < 2) {
-				continue;
-			};
-			delete(cand[..]);
-			let h = (fnv(w): size) & (cap - 1);
-			for (table[h] != n) {
-				const j = table[h];
-				if (j != i && short_name(g.nodes[j].name) == w) {
-					append(cand, j)!;
+// Adds the edges that start at node i: one to every node whose name its code mentions.
+fn scan_node(g: *graph, i: size, table: []size, stamp: []size) void = {
+	const n = len(g.nodes);
+	const cap = len(table);
+	const nd = &g.nodes[i];
+	const f = &g.files[nd.file];
+	let p = nd.start;
+	const end = nd.end;
+	for (p < end) {
+		if (!is_start(f.src[p]) || (p > 0 && is_ident(f.src[p - 1])) || !is_code(f.mask, p)) {
+			p += 1;
+			continue;
+		};
+		let q = p;
+		for (q < end && is_ident(f.src[q])) {
+			q += 1;
+		};
+		const tok_start = p;
+		p = q;
+		if (tok_start < nd.name_at + len(strings::toutf8(nd.name)) && tok_start >= nd.name_at) {
+			continue;
+		};
+		const w = strings::fromutf8_unsafe(f.src[tok_start..q]);
+		if (len(w) < 2) {
+			continue;
+		};
+		// a name with more than three definitions says nothing
+		let cand: [4]size = [0z...];
+		let nc = 0z;
+		let h = (fnv(w): size) & (cap - 1);
+		for (table[h] != n) {
+			const j = table[h];
+			if (j != i && short_name(g.nodes[j].name) == w) {
+				if (nc < len(cand)) {
+					cand[nc] = j;
 				};
-				h = (h + 1) & (cap - 1);
+				nc += 1;
 			};
-			if (len(cand) == 0 || len(cand) > 3) {
-				continue;
-			};
-			// Prefer definitions in the same file.
-			let same = 0z;
-			for (let c = 0z; c < len(cand); c += 1) {
-				if (g.nodes[cand[c]].file == nd.file) {
-					same += 1;
-				};
-			};
-			for (let c = 0z; c < len(cand); c += 1) {
-				const j = cand[c];
-				if (same > 0 && g.nodes[j].file != nd.file) {
-					continue;
-				};
-				if (stamp[j] == i + 1) {
-					continue;
-				};
-				stamp[j] = i + 1;
-				append(g.edges, edge { from = i, to = j })!;
-				g.nodes[i].deg += 1;
-				g.nodes[j].deg += 1;
+			h = (h + 1) & (cap - 1);
+		};
+		if (nc == 0 || nc > 3) {
+			continue;
+		};
+		// Prefer definitions in the same file.
+		let same = 0z;
+		for (let c = 0z; c < nc; c += 1) {
+			if (g.nodes[cand[c]].file == nd.file) {
+				same += 1;
 			};
 		};
+		for (let c = 0z; c < nc; c += 1) {
+			const j = cand[c];
+			if (same > 0 && g.nodes[j].file != nd.file) {
+				continue;
+			};
+			if (stamp[j] == i + 1) {
+				continue;
+			};
+			stamp[j] = i + 1;
+			append(g.edges, edge { from = i, to = j })!;
+		};
 	};
+};
+
+// Counts the links of every node and lists them per node.
+fn index_links(g: *graph) void = {
+	const n = len(g.nodes);
+	for (let i = 0z; i < n; i += 1) {
+		g.nodes[i].deg = 0;
+	};
+	for (let e = 0z; e < len(g.edges); e += 1) {
+		g.nodes[g.edges[e].from].deg += 1;
+		g.nodes[g.edges[e].to].deg += 1;
+	};
+	free(g.adj_at);
+	g.adj_at = alloc([0z...], n + 1)!;
+	for (let i = 0z; i < n; i += 1) {
+		g.adj_at[i + 1] = g.adj_at[i] + g.nodes[i].deg;
+	};
+	free(g.adj);
+	g.adj = [];
+	if (len(g.edges) == 0) {
+		return;
+	};
+	g.adj = alloc([0z...], g.adj_at[n])!;
+	let put: []size = alloc([0z...], n)!;
+	defer free(put);
+	for (let e = 0z; e < len(g.edges); e += 1) {
+		const a = g.edges[e].from;
+		const b = g.edges[e].to;
+		g.adj[g.adj_at[a] + put[a]] = e;
+		put[a] += 1;
+		g.adj[g.adj_at[b] + put[b]] = e;
+		put[b] += 1;
+	};
+};
+
+// The links that touch node i, as indices into edges.
+export fn links_of(g: *graph, i: size) []size = {
+	if (i + 1 >= len(g.adj_at)) {
+		return [];
+	};
+	return g.adj[g.adj_at[i]..g.adj_at[i + 1]];
+};
+
+// Builds the edges: node A is linked to node B when the code of A mentions the name of B.
+export fn link(g: *graph) void = {
+	delete(g.edges[..]);
+	const n = len(g.nodes);
+	if (n == 0) {
+		index_links(g);
+		return;
+	};
+	const table = name_table(g);
+	defer free(table);
+	let stamp: []size = alloc([0z...], n)!;
+	defer free(stamp);
+	for (let i = 0z; i < n; i += 1) {
+		scan_node(g, i, table, stamp);
+	};
+	index_links(g);
+};
+
+// Links again after one file changed and kept its names: the nodes from `first` on are read,
+// the edges of all other nodes only get their new indices.
+fn relink(g: *graph, remap: []size, first: size) void = {
+	const n = len(g.nodes);
+	let w = 0z;
+	for (let e = 0z; e < len(g.edges); e += 1) {
+		const from = remap[g.edges[e].from];
+		if (from >= first) {
+			continue;
+		};
+		g.edges[w] = edge { from = from, to = remap[g.edges[e].to] };
+		w += 1;
+	};
+	delete(g.edges[w..]);
+	if (first < n) {
+		const table = name_table(g);
+		defer free(table);
+		let stamp: []size = alloc([0z...], n)!;
+		defer free(stamp);
+		for (let i = first; i < n; i += 1) {
+			scan_node(g, i, table, stamp);
+		};
+	};
+	index_links(g);
 };
 
 // ---- layout ----
@@ -1060,52 +1179,70 @@ export fn move_file(g: *graph, fi: size, dx: f32, dy: f32) void = {
 // Gives every card without a position a place: new files get a spot on a spiral and a tidy pack,
 // new cards of a known file go below its existing ones.
 export fn place_new(g: *graph) void = {
-	let idx: []size = [];
-	defer free(idx);
-	let fresh: []bool = alloc([false...], len(g.files))!;
+	const nf = len(g.files);
+	if (nf == 0) {
+		return;
+	};
+	let fresh: []bool = alloc([false...], nf)!;
 	defer free(fresh);
 	let n_fresh = 0z;
 	let ext_sum = 0.0f32;
 	let placed_files = 0z;
-	for (let fi = 0z; fi < len(g.files); fi += 1) {
-		for (let i = 0z; i < len(g.nodes); i += 1) {
-			if (g.nodes[i].file == fi && g.nodes[i].placed) {
-				placed_files += 1;
-				break;
-			};
+	// One pass over the nodes: per file the left edge and the bottom of the placed cards
+	// (hidden ones count too) and the cards that still need a place.
+	let have: []bool = alloc([false...], nf)!;
+	defer free(have);
+	let left: []f32 = alloc([0.0f32...], nf)!;
+	defer free(left);
+	let bottom: []f32 = alloc([0.0f32...], nf)!;
+	defer free(bottom);
+	let counts: []size = alloc([0z...], nf + 1)!;
+	defer free(counts);
+	for (let i = 0z; i < len(g.nodes); i += 1) {
+		const n = &g.nodes[i];
+		const f = n.file;
+		if (!n.placed) {
+			counts[f + 1] += 1;
+			continue;
+		};
+		if (!have[f]) {
+			have[f] = true;
+			placed_files += 1;
+			left[f] = n.x - n.w / 2.0f32;
+			bottom[f] = n.y + n.h / 2.0f32;
+			continue;
+		};
+		if (n.x - n.w / 2.0f32 < left[f]) {
+			left[f] = n.x - n.w / 2.0f32;
+		};
+		if (n.y + n.h / 2.0f32 > bottom[f]) {
+			bottom[f] = n.y + n.h / 2.0f32;
 		};
 	};
-	for (let fi = 0z; fi < len(g.files); fi += 1) {
-		delete(idx[..]);
-		for (let i = 0z; i < len(g.nodes); i += 1) {
-			if (g.nodes[i].file == fi && !g.nodes[i].placed) {
-				append(idx, i)!;
-			};
+	for (let f = 0z; f < nf; f += 1) {
+		counts[f + 1] += counts[f];
+	};
+	if (counts[nf] == 0) {
+		return;
+	};
+	let flat: []size = alloc([0z...], counts[nf])!;
+	defer free(flat);
+	let put: []size = alloc([0z...], nf)!;
+	defer free(put);
+	for (let i = 0z; i < len(g.nodes); i += 1) {
+		if (!g.nodes[i].placed) {
+			const f = g.nodes[i].file;
+			flat[counts[f] + put[f]] = i;
+			put[f] += 1;
 		};
+	};
+	for (let fi = 0z; fi < nf; fi += 1) {
+		const idx = flat[counts[fi]..counts[fi + 1]];
 		if (len(idx) == 0) {
 			continue;
 		};
-		// Hidden (focus mode) cards are still counted for placement.
-		let have = false;
-		let bx0 = 0.0f32;
-		let by1 = 0.0f32;
-		let first = true;
-		for (let i = 0z; i < len(g.nodes); i += 1) {
-			const n = &g.nodes[i];
-			if (n.file != fi || !n.placed) {
-				continue;
-			};
-			have = true;
-			if (first || n.x - n.w / 2.0f32 < bx0) {
-				bx0 = n.x - n.w / 2.0f32;
-			};
-			if (first || n.y + n.h / 2.0f32 > by1) {
-				by1 = n.y + n.h / 2.0f32;
-			};
-			first = false;
-		};
-		if (have) {
-			pack(g, idx, bx0, by1 + CARD_GAP);
+		if (have[fi]) {
+			pack(g, idx, left[fi], bottom[fi] + CARD_GAP);
 			continue;
 		};
 		pack(g, idx, 0.0f32, 0.0f32);
@@ -1454,6 +1591,10 @@ fn find_key(g: *graph, file: str, name: str) (size | void) = find_node(g, file, 
 fn relayout(g: *graph) void = {
 	// nodes of every file gathered in one pass: a scan per file would be quadratic
 	const nfiles = len(g.files);
+	if (nfiles == 0) {
+		g.alpha = 0.0f32;
+		return;
+	};
 	let counts: []size = alloc([0z...], nfiles + 1)!;
 	defer free(counts);
 	for (let k = 0z; k < len(g.nodes); k += 1) {
@@ -1524,21 +1665,44 @@ fn cmp_key(a: const *opaque, b: const *opaque) int = {
 // Counts the links between every pair of files that are both shown.
 fn build_pairs(g: *graph) void = {
 	delete(g.pairs[..]);
+	delete(g.flinks[..]);
+	g.links = 0;
 	const nf = len(g.files): u64;
 	let keys: []u64 = [];
 	defer free(keys);
+	let dirs: []u64 = [];
+	defer free(dirs);
 	for (let e = 0z; e < len(g.edges); e += 1) {
 		const na = &g.nodes[g.edges[e].from];
 		const nb = &g.nodes[g.edges[e].to];
-		if (na.hidden || nb.hidden || na.file == nb.file) {
+		if (na.hidden || nb.hidden) {
+			continue;
+		};
+		g.links += 1;
+		if (na.file == nb.file) {
 			continue;
 		};
 		const lo = if (na.file < nb.file) na.file else nb.file;
 		const hi = if (na.file < nb.file) nb.file else na.file;
 		append(keys, (lo: u64) * nf + (hi: u64))!;
+		append(dirs, (na.file: u64) * nf + (nb.file: u64))!;
 	};
 	if (len(keys) == 0) {
 		return;
+	};
+	sort::sort(dirs, size(u64), &cmp_key)!;
+	let d = 0z;
+	for (d < len(dirs)) {
+		let end = d;
+		for (end < len(dirs) && dirs[end] == dirs[d]) {
+			end += 1;
+		};
+		append(g.flinks, filelink {
+			from = (dirs[d] / nf): size,
+			to = (dirs[d] % nf): size,
+			w = (end - d): f32,
+		})!;
+		d = end;
 	};
 	sort::sort(keys, size(u64), &cmp_key)!;
 	let at = 0z;
@@ -1582,16 +1746,25 @@ fn recompute(g: *graph) void = {
 	g.focused = fnode < n;
 	if (g.focused) {
 		level[fnode] = 0;
-		for (let d = 0z; d < g.depth; d += 1) {
-			for (let e = 0z; e < len(g.edges); e += 1) {
-				const f = g.edges[e].from;
-				const t = g.edges[e].to;
+		let queue: []size = [];
+		defer free(queue);
+		append(queue, fnode)!;
+		for (let q = 0z; q < len(queue); q += 1) {
+			const i = queue[q];
+			if (level[i] >= g.depth) {
+				continue;
+			};
+			const ls = links_of(g, i);
+			for (let k = 0z; k < len(ls); k += 1) {
+				const ed = g.edges[ls[k]];
 				// dir 0 = both ways, 1 = what the symbol uses, 2 = what uses the symbol.
-				if (g.dir != 2 && level[f] == d && level[t] > d + 1) {
-					level[t] = d + 1;
+				if ((ed.from == i && g.dir == 2) || (ed.to == i && g.dir == 1)) {
+					continue;
 				};
-				if (g.dir != 1 && level[t] == d && level[f] > d + 1) {
-					level[f] = d + 1;
+				const j = if (ed.from == i) ed.to else ed.from;
+				if (level[j] == far) {
+					level[j] = level[i] + 1;
+					append(queue, j)!;
 				};
 			};
 		};
@@ -2021,4 +2194,54 @@ fn build(path: str, text: str) graph = {
 		};
 	};
 	assert(len(g.group_names) == 2);
+};
+
+@test fn links_per_node() void = {
+	let g = build("a.ha", "fn one() void = two();\n\nfn two() void = three();\n\nfn three() void = void;\n");
+	defer finish(&g);
+	assert(len(g.edges) == 2);
+	for (let i = 0z; i < len(g.nodes); i += 1) {
+		const ls = links_of(&g, i);
+		assert(len(ls) == g.nodes[i].deg);
+		for (let k = 0z; k < len(ls); k += 1) {
+			assert(g.edges[ls[k]].from == i || g.edges[ls[k]].to == i);
+		};
+		assert(len(ls) == (if (g.nodes[i].name == "two") 2z else 1z));
+	};
+};
+
+@test fn reindex_keeps_other_links() void = {
+	let g = new();
+	defer finish(&g);
+	add_file(&g, "a.ha", strings::toutf8("fn first() void = second();\n\nfn second() void = void;\n"));
+	add_file(&g, "b.ha", strings::toutf8("fn third() void = first();\n"));
+	link(&g);
+	place_new(&g);
+	refresh(&g);
+	assert(len(g.edges) == 2);
+	// same names: only the body of second changes
+	reindex_file(&g, 0, strings::toutf8("fn first() void = void;\n\nfn second() void = first();\n"));
+	assert(len(g.edges) == 2);
+	assert(has_edge(&g, "second", "first"));
+	assert(has_edge(&g, "third", "first"));
+	assert(!has_edge(&g, "first", "second"));
+	assert(g.links == 2 && len(g.flinks) == 1);
+	assert(g.files[g.flinks[0].from].path == "b.ha" && g.files[g.flinks[0].to].path == "a.ha");
+	// a new name: everything is linked again
+	reindex_file(&g, 1, strings::toutf8("fn third() void = fourth();\n\nfn fourth() void = second();\n"));
+	assert(len(g.edges) == 3);
+	assert(has_edge(&g, "third", "fourth"));
+	assert(has_edge(&g, "fourth", "second"));
+	for (let i = 0z; i < len(g.nodes); i += 1) {
+		assert(len(links_of(&g, i)) == g.nodes[i].deg);
+	};
+};
+
+@test fn empty_graph() void = {
+	let g = new();
+	defer finish(&g);
+	link(&g);
+	place_new(&g);
+	refresh(&g);
+	assert(shown(&g) == 0 && len(links_of(&g, 0)) == 0);
 };

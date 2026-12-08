@@ -15,18 +15,38 @@ use sort;
 use strings;
 use syntax;
 use theme;
+use types::c;
 
 def NLINES: size = 7;
 def MAX_FILES: size = 4000;
 def MAX_FILE_BYTES: size = 400000;
 def MIN_ZOOM: f32 = 0.02f32;
 def MAX_ZOOM: f32 = 2.5f32;
-def ROW_SLOTS: size = 3072;
+def ROW_SLOTS: size = 4096;
+// Time for building new row textures in one frame; the rest waits for the next frames.
+def ROW_BUDGET_NS: u64 = 5000000;
+// Row keys of the "fn" and "type" tags, shared by all cards.
+def KIND_KEY: size = 7000000;
 // Below this zoom cards are not drawn at all: only file frames, names and links between files.
-def CARD_ZOOM: f32 = 0.16f32;
+def CARD_ZOOM: f32 = 0.1f32;
+// From this zoom on the code of the cards is real text; below it is drawn as bars.
+def TEXT_ZOOM: f32 = 0.42f32;
 // Up to this many cards on the screen all their links are drawn; otherwise only the links of the
 // selected card and arrows between files.
 def DETAIL_CARDS: size = 60;
+// With more cards than this on the screen a line of code is one bar instead of a bar per word.
+def RUN_CARDS: size = 1200;
+// The glyph atlas: pages of PAGE_CHARS characters, two for ASCII and two for Cyrillic.
+def NPAGE: size = 4;
+def PAGE_CHARS: size = 48;
+
+// How the code of the cards is shown at the current zoom.
+type code_lod = enum {
+	BOX,
+	LINES,
+	RUNS,
+	TEXT,
+};
 
 type drag_kind = enum {
 	NONE,
@@ -36,9 +56,50 @@ type drag_kind = enum {
 	TEXT,
 };
 
+// A piece of a preview line in one color, without spaces.
+type run = struct {
+	line: u8,
+	kind: u8,
+	// Bytes [from, to) of the line.
+	from: u16,
+	to: u16,
+	// Pixels from the start of the line, at zoom 1.
+	x0: f32,
+	x1: f32,
+};
+
+// Geometry of one draw call. The slices stay at their capacity; nv and ni are the used parts.
+type batch = struct {
+	v: []vertex,
+	i: []int,
+	nv: size,
+	ni: size,
+};
+
+// A texture with a row of characters (white, spaces in between), and where each one is.
+type gpage = struct {
+	first: u32,
+	count: size,
+	tex: nullable *opaque,
+	tried: bool,
+	w: f32,
+	h: f32,
+	x: [PAGE_CHARS]f32,
+	adv: [PAGE_CHARS]f32,
+	b: batch,
+};
+
 // What a card shows when it is not being edited.
 type card = struct {
 	lines: [][]u8,
+	// Colored pieces of the lines, made when the card is first drawn close enough.
+	runs: []run,
+	lexed: bool,
+	// The atlas has every character of the lines.
+	fast: bool,
+	// Where the text of each line starts and ends, at zoom 1.
+	lx0: [NLINES]f32,
+	lx1: [NLINES]f32,
 	// Number of source lines that are not shown.
 	more: size,
 	// "file.ha:12" and "... 5 more lines", built once.
@@ -132,17 +193,25 @@ type gview = struct {
 	frames: []frame,
 	near: []bool,
 	vis: []size,
-	fw: []f32,
 	drag_file: size,
 	dragged: bool,
 	// Text geometry, reused every frame.
 	tv: []vertex,
 	ti: []int,
+	// Glyph atlas, the width of a space in it, and the boxes and bars of the cards.
+	pages: [NPAGE]gpage,
+	sp: f32,
+	measured: bool,
+	sb: batch,
 	// Performance counters (LEVERET_PERF=1 prints them).
 	perf: bool,
 	perf_n: size,
 	perf_ns: u64,
 	created: size,
+	// Frame counter, time spent on new rows in this frame, and whether some had to wait.
+	tick: size,
+	row_ns: u64,
+	row_wait: bool,
 	// Edge geometry, reused every frame.
 	ev: []vertex,
 	eidx: []int,
@@ -207,15 +276,21 @@ fn gview_new(font: *opaque, scale: f32) gview = {
 		frames = [],
 		near = [],
 		vis = [],
-		fw = [],
 		drag_file = 0,
 		dragged = false,
 		tv = [],
 		ti = [],
+		pages = [page_new(0x21, 48), page_new(0x51, 46), page_new(0x400, 48), page_new(0x430, 48)],
+		sp = 0.0f32,
+		measured = false,
+		sb = batch { v = [], i = [], nv = 0, ni = 0 },
 		perf = os::getenv("LEVERET_PERF") is str,
 		perf_n = 0,
 		perf_ns = 0,
 		created = 0,
+		tick = 0,
+		row_ns = 0,
+		row_wait = false,
 		scale = scale,
 	};
 };
@@ -226,6 +301,7 @@ fn free_cards(gv: *gview) void = {
 			free(gv.cards[i].lines[j]);
 		};
 		free(gv.cards[i].lines);
+		free(gv.cards[i].runs);
 		free(gv.cards[i].label);
 		free(gv.cards[i].more_msg);
 	};
@@ -247,9 +323,15 @@ fn gview_finish(gv: *gview) void = {
 	free(gv.groups);
 	free(gv.near);
 	free(gv.vis);
-	free(gv.fw);
 	free(gv.tv);
 	free(gv.ti);
+	atlas_drop(gv);
+	for (let i = 0z; i < NPAGE; i += 1) {
+		free(gv.pages[i].b.v);
+		free(gv.pages[i].b.i);
+	};
+	free(gv.sb.v);
+	free(gv.sb.i);
 	if (len(gv.root) > 0) {
 		free(gv.root);
 	};
@@ -355,6 +437,7 @@ fn source_of(a: *app, path: str) ([]u8 | void) = {
 // Cards: a few lines of code from every node, dedented, and the card size.
 fn build_cards(gv: *gview) void = {
 	free_cards(gv);
+	atlas_measure(gv);
 	const s = gv.scale;
 	const hh = gv.g_lh + 12.0f32 * s;
 	for (let i = 0z; i < len(gv.g.nodes); i += 1) {
@@ -395,6 +478,9 @@ fn build_cards(gv: *gview) void = {
 		};
 		let lines: [][]u8 = [];
 		let maxw = 0.0f32;
+		let fast = true;
+		let lx0: [NLINES]f32 = [0.0f32...];
+		let lx1: [NLINES]f32 = [0.0f32...];
 		for (let j = 0z; j < len(shown); j += 1) {
 			let line = shown[j];
 			let cut = 0z;
@@ -411,12 +497,31 @@ fn build_cards(gv: *gview) void = {
 				};
 			};
 			// Do not cut a UTF-8 sequence in half.
-			for (len(out) > 0 && (out[len(out) - 1] & 0xC0) == 0x80) {
-				delete(out[len(out) - 1]);
+			if (len(out) >= 96) {
+				for (len(out) > 0 && (out[len(out) - 1] & 0xC0) == 0x80) {
+					delete(out[len(out) - 1]);
+				};
+				if (len(out) > 0 && out[len(out) - 1] >= 0xC0) {
+					delete(out[len(out) - 1]);
+				};
 			};
-			const w = text_width(gv.gfont, out);
+			const w = match (awidth(gv, out)) {
+			case let w: f32 =>
+				yield w;
+			case void =>
+				fast = false;
+				yield text_width(gv.gfont, out);
+			};
 			if (w > maxw) {
 				maxw = w;
+			};
+			let lead = 0z;
+			for (lead < len(out) && out[lead] == 32) {
+				lead += 1;
+			};
+			if (lead < len(out)) {
+				lx0[j] = (lead: f32) * gv.sp;
+				lx1[j] = w;
 			};
 			append(lines, out)!;
 		};
@@ -425,7 +530,7 @@ fn build_cards(gv: *gview) void = {
 			rows += 1;
 		};
 		let w = maxw + 28.0f32 * s;
-		const name_w = text_width(gv.gfont, strings::toutf8(gv.g.nodes[i].name)) + 90.0f32 * s;
+		const name_w = twidth(gv, strings::toutf8(gv.g.nodes[i].name)) + 90.0f32 * s;
 		if (w < name_w) {
 			w = name_w;
 		};
@@ -438,7 +543,10 @@ fn build_cards(gv: *gview) void = {
 		const h = hh + 6.0f32 * s + (rows: f32) * gv.g_lh + 10.0f32 * s;
 		const label = fmt::asprintf("{}:{}", paths::basename(gv.g.files[gv.g.nodes[i].file].path), gv.g.nodes[i].line + 1)!;
 		const more_msg = fmt::asprintf("... {} more lines", more)!;
-		append(gv.cards, card { lines = lines, more = more, label = label, more_msg = more_msg, w = w, h = h })!;
+		append(gv.cards, card {
+			lines = lines, runs = [], lexed = false, fast = fast, lx0 = lx0, lx1 = lx1,
+			more = more, label = label, more_msg = more_msg, w = w, h = h,
+		})!;
 		gv.g.nodes[i].w = w;
 		gv.g.nodes[i].h = h;
 	};
@@ -651,24 +759,38 @@ fn card_at(gv: *gview, sx: f32, sy: f32) (size | void) = {
 // ---- text rows (small text of the cards) ----
 
 // A cached row texture for `text`; key identifies the place (node and line) it belongs to.
-fn grow(gv: *gview, ren: *opaque, key: size, text: []u8, lang: *const syntax::lang) *row_cache = {
-	gv.pv.lang = lang;
+// null when the row has to wait: this frame already spent its time on new rows, or every
+// slot it could take is in use on the screen.
+fn grow(gv: *gview, ren: *opaque, key: size, text: []u8, lang: *const syntax::lang) nullable *row_cache = {
 	const base = (key * 40503z + 12345z) % ROW_SLOTS;
 	let victim = base;
-	let found = false;
-	for (let k = 0z; k < 8; k += 1) {
+	let oldest = 0z;
+	for (let k = 0z; k < 12; k += 1) {
 		const sl = (base + k) % ROW_SLOTS;
 		const r = &gv.pv.rows[sl];
 		if (r.valid && r.line == key && bytes::equal(r.text, text)) {
+			r.stamp = gv.tick;
 			return r;
 		};
-		if (!r.valid && !found) {
+		const age = if (r.valid) r.stamp else 0z;
+		if (k == 0 || age < oldest) {
 			victim = sl;
-			found = true;
+			oldest = age;
 		};
 	};
+	if (oldest == gv.tick) {
+		return null;
+	};
+	if (gv.row_ns > ROW_BUDGET_NS) {
+		gv.row_wait = true;
+		return null;
+	};
+	const t0 = sdl_get_ticks_ns();
 	gv.created += 1;
+	gv.pv.lang = lang;
 	refresh_row(&gv.pv, ren, gv.gfont, victim, key, text, 0);
+	gv.pv.rows[victim].stamp = gv.tick;
+	gv.row_ns += sdl_get_ticks_ns() - t0;
 	return &gv.pv.rows[victim];
 };
 
@@ -728,6 +850,413 @@ fn draw_row_z(
 	if (len(gv.tv) > 0) {
 		sdl_render_geometry(ren, t, &gv.tv[0], len(gv.tv): int, &gv.ti[0], len(gv.ti): int);
 	};
+};
+
+// ---- batches ----
+
+fn batch_room(b: *batch, nv: size, ni: size) void = {
+	if (b.nv + nv > len(b.v)) {
+		let n = len(b.v) * 2;
+		if (n < b.nv + nv + 1024) {
+			n = b.nv + nv + 1024;
+		};
+		const zero = vertex {
+			x = 0.0f32, y = 0.0f32, r = 0.0f32, g = 0.0f32, b = 0.0f32, a = 0.0f32,
+			tu = 0.0f32, tv = 0.0f32,
+		};
+		let nb: []vertex = alloc([zero...], n)!;
+		for (let k = 0z; k < b.nv; k += 1) {
+			nb[k] = b.v[k];
+		};
+		free(b.v);
+		b.v = nb;
+	};
+	if (b.ni + ni > len(b.i)) {
+		let n = len(b.i) * 2;
+		if (n < b.ni + ni + 1536) {
+			n = b.ni + ni + 1536;
+		};
+		let nb: []int = alloc([0...], n)!;
+		for (let k = 0z; k < b.ni; k += 1) {
+			nb[k] = b.i[k];
+		};
+		free(b.i);
+		b.i = nb;
+	};
+};
+
+// A quad with its color in the vertices; u0..u1 is the piece of the texture, if there is one.
+fn bquad(
+	b: *batch, x0: f32, y0: f32, x1: f32, y1: f32, u0: f32, u1: f32,
+	r: f32, g: f32, bl: f32, a: f32,
+) void = {
+	batch_room(b, 4, 6);
+	const n = b.nv;
+	b.v[n] = vertex { x = x0, y = y0, r = r, g = g, b = bl, a = a, tu = u0, tv = 0.0f32 };
+	b.v[n + 1] = vertex { x = x1, y = y0, r = r, g = g, b = bl, a = a, tu = u1, tv = 0.0f32 };
+	b.v[n + 2] = vertex { x = x1, y = y1, r = r, g = g, b = bl, a = a, tu = u1, tv = 1.0f32 };
+	b.v[n + 3] = vertex { x = x0, y = y1, r = r, g = g, b = bl, a = a, tu = u0, tv = 1.0f32 };
+	const k = n: int;
+	const m = b.ni;
+	b.i[m] = k;
+	b.i[m + 1] = k + 1;
+	b.i[m + 2] = k + 2;
+	b.i[m + 3] = k;
+	b.i[m + 4] = k + 2;
+	b.i[m + 5] = k + 3;
+	b.nv += 4;
+	b.ni += 6;
+};
+
+fn brect(b: *batch, x: f32, y: f32, w: f32, h: f32, col: theme::rgb, a: f32) void = {
+	if (w <= 0.0f32 || h <= 0.0f32 || a <= 0.0f32) {
+		return;
+	};
+	bquad(b, x, y, x + w, y + h, 0.0f32, 0.0f32,
+		(col.r: f32) / 255.0f32, (col.g: f32) / 255.0f32, (col.b: f32) / 255.0f32, a);
+};
+
+// rrect, but into a batch. Corners smaller than a pixel are left square.
+fn brrect(b: *batch, retro: bool, x: f32, y: f32, w: f32, h: f32, r: f32, col: theme::rgb, a: f32) void = {
+	if (w <= 0.0f32 || h <= 0.0f32 || a <= 0.0f32) {
+		return;
+	};
+	let rad = r;
+	if (rad > w / 2.0f32) {
+		rad = w / 2.0f32;
+	};
+	if (rad > h / 2.0f32) {
+		rad = h / 2.0f32;
+	};
+	const half = if (w < h) w / 2.0f32 else h / 2.0f32;
+	if (rad < half - 0.5f32) {
+		rad = rad * 0.3f32;
+	};
+	if (retro || rad < 1.0f32) {
+		brect(b, x, y, w, h, col, a);
+		return;
+	};
+	batch_room(b, 21, 60);
+	const base = b.nv: int;
+	const cr = (col.r: f32) / 255.0f32;
+	const cg = (col.g: f32) / 255.0f32;
+	const cb = (col.b: f32) / 255.0f32;
+	let px: [21]f32 = [0.0f32...];
+	let py: [21]f32 = [0.0f32...];
+	px[0] = x + w / 2.0f32;
+	py[0] = y + h / 2.0f32;
+	for (let k = 0z; k < 5; k += 1) {
+		px[1 + k] = x + rad - rad * ARC_C[k];
+		py[1 + k] = y + rad - rad * ARC_S[k];
+		px[6 + k] = x + w - rad + rad * ARC_S[k];
+		py[6 + k] = y + rad - rad * ARC_C[k];
+		px[11 + k] = x + w - rad + rad * ARC_C[k];
+		py[11 + k] = y + h - rad + rad * ARC_S[k];
+		px[16 + k] = x + rad - rad * ARC_S[k];
+		py[16 + k] = y + h - rad + rad * ARC_C[k];
+	};
+	for (let k = 0z; k < 21; k += 1) {
+		b.v[b.nv + k] = vertex {
+			x = px[k], y = py[k], r = cr, g = cg, b = cb, a = a, tu = 0.0f32, tv = 0.0f32,
+		};
+	};
+	for (let k = 0; k < 20; k += 1) {
+		const m = b.ni + (k: size) * 3;
+		b.i[m] = base;
+		b.i[m + 1] = base + k + 1;
+		b.i[m + 2] = base + (k + 1) % 20 + 1;
+	};
+	b.nv += 21;
+	b.ni += 60;
+};
+
+fn bflush(b: *batch, ren: *opaque, tex: nullable *opaque) void = {
+	if (b.ni > 0) {
+		sdl_render_geometry(ren, tex, &b.v[0], b.nv: int, &b.i[0], b.ni: int);
+	};
+	b.nv = 0;
+	b.ni = 0;
+};
+
+// ---- glyph atlas (text of all cards in a few draw calls) ----
+
+fn page_new(first: u32, count: size) gpage = gpage {
+	first = first,
+	count = count,
+	tex = null,
+	tried = false,
+	w = 0.0f32,
+	h = 0.0f32,
+	x = [0.0f32...],
+	adv = [0.0f32...],
+	b = batch { v = [], i = [], nv = 0, ni = 0 },
+};
+
+// The text a page is rendered from: its characters with a space around each, so that
+// neighbours do not touch and no ligatures form.
+fn page_text(pg: *gpage) []u8 = {
+	let t: []u8 = [];
+	append(t, 32u8)!;
+	for (let k = 0z; k < pg.count; k += 1) {
+		const cp = pg.first + k: u32;
+		if (cp < 0x80) {
+			append(t, cp: u8)!;
+		} else {
+			append(t, (0xC0 | (cp >> 6)): u8)!;
+			append(t, (0x80 | (cp & 0x3F)): u8)!;
+		};
+		append(t, 32u8)!;
+	};
+	return t;
+};
+
+// Positions and advances of the characters; needs only the font.
+fn atlas_measure(gv: *gview) void = {
+	if (gv.measured) {
+		return;
+	};
+	gv.measured = true;
+	gv.sp = text_width(gv.gfont, strings::toutf8("        ")) / 8.0f32;
+	for (let i = 0z; i < NPAGE; i += 1) {
+		const pg = &gv.pages[i];
+		const t = page_text(pg);
+		defer free(t);
+		let off = 1z;
+		for (let k = 0z; k < pg.count; k += 1) {
+			const n = if (pg.first + k: u32 < 0x80) 1z else 2z;
+			pg.x[k] = text_width(gv.gfont, t[..off]);
+			// eight in a row: fonts with fractional advances are measured exactly this way
+			let rep: [16]u8 = [0...];
+			for (let j = 0z; j < 8 * n; j += 1) {
+				rep[j] = t[off + j % n];
+			};
+			pg.adv[k] = text_width(gv.gfont, rep[..8 * n]) / 8.0f32;
+			off += n + 1;
+		};
+	};
+};
+
+fn page_load(gv: *gview, ren: *opaque, pg: *gpage) void = {
+	if (pg.tex != null || pg.tried) {
+		return;
+	};
+	pg.tried = true;
+	const t = page_text(pg);
+	defer free(t);
+	const white = color { r = 255, g = 255, b = 255, a = 255 };
+	match (ttf_render_text_blended(gv.gfont, &t[0]: *const c::char, len(t), white)) {
+	case let s: *opaque =>
+		pg.tex = sdl_create_texture_from_surface(ren, s);
+		sdl_destroy_surface(s);
+	case null => void;
+	};
+	match (pg.tex) {
+	case let tx: *opaque =>
+		sdl_get_texture_size(tx, &pg.w, &pg.h);
+	case null => void;
+	};
+};
+
+// The font changed.
+fn atlas_drop(gv: *gview) void = {
+	for (let i = 0z; i < NPAGE; i += 1) {
+		match (gv.pages[i].tex) {
+		case let t: *opaque =>
+			sdl_destroy_texture(t);
+		case null => void;
+		};
+		gv.pages[i].tex = null;
+		gv.pages[i].tried = false;
+	};
+	gv.measured = false;
+};
+
+// Page, slot and length in bytes of the character at t[p]. Page NPAGE is a space; a length
+// of 0 means the atlas does not have the character.
+fn glyph_at(t: []u8, p: size) (size, size, size) = {
+	const b = t[p];
+	if (b == 32) {
+		return (NPAGE, 0z, 1z);
+	};
+	if (b >= 0x21 && b <= 0x7E) {
+		const k = (b - 0x21): size;
+		return (k / PAGE_CHARS, k % PAGE_CHARS, 1z);
+	};
+	if ((b == 0xD0 || b == 0xD1) && p + 1 < len(t)) {
+		const cp = (((b & 0x1F): size) << 6) | ((t[p + 1] & 0x3F): size);
+		if (cp >= 0x400 && cp < 0x460) {
+			const k = cp - 0x400;
+			return (2 + k / PAGE_CHARS, k % PAGE_CHARS, 2z);
+		};
+	};
+	return (NPAGE, 0z, 0z);
+};
+
+// Width of t at zoom 1, if the atlas has all of its characters.
+fn awidth(gv: *gview, t: []u8) (f32 | void) = {
+	let w = 0.0f32;
+	let p = 0z;
+	for (p < len(t)) {
+		const (pg, k, n) = glyph_at(t, p);
+		if (n == 0) {
+			return;
+		};
+		w += if (pg == NPAGE) gv.sp else gv.pages[pg].adv[k];
+		p += n;
+	};
+	return w;
+};
+
+fn twidth(gv: *gview, t: []u8) f32 = match (awidth(gv, t)) {
+case let w: f32 =>
+	yield w;
+case void =>
+	yield text_width(gv.gfont, t);
+};
+
+// Adds t to the page batches at zoom z; characters that would end past x_max are left out.
+fn put_glyphs(gv: *gview, t: []u8, x: f32, y: f32, z: f32, x_max: f32, col: theme::rgb, a: f32) void = {
+	const r = (col.r: f32) / 255.0f32;
+	const g = (col.g: f32) / 255.0f32;
+	const bl = (col.b: f32) / 255.0f32;
+	const pad = gv.sp / 2.0f32;
+	let px = x;
+	let p = 0z;
+	for (p < len(t)) {
+		const (pi, k, n) = glyph_at(t, p);
+		if (n == 0) {
+			break;
+		};
+		p += n;
+		if (pi == NPAGE) {
+			px += gv.sp * z;
+			continue;
+		};
+		const pg = &gv.pages[pi];
+		const adv = pg.adv[k];
+		if (px + adv * z > x_max + 0.5f32) {
+			break;
+		};
+		if (pg.tex != null) {
+			const gx = pg.x[k];
+			bquad(&pg.b, px - pad * z, y, px + (adv + pad) * z, y + pg.h * z,
+				(gx - pad) / pg.w, (gx + adv + pad) / pg.w, r, g, bl, a);
+		};
+		px += adv * z;
+	};
+};
+
+fn flush_text(gv: *gview, ren: *opaque) void = {
+	for (let i = 0z; i < NPAGE; i += 1) {
+		bflush(&gv.pages[i].b, ren, gv.pages[i].tex);
+	};
+};
+
+// Draws t at zoom z, at most max_w wide, and returns its full width on the screen. Text
+// the atlas cannot draw goes through a row texture (key says which one).
+fn gtext(
+	gv: *gview, ren: *opaque, th: *theme::theme, key: size, t: []u8,
+	x: f32, y: f32, z: f32, max_w: f32, col: theme::rgb, a: f32,
+) f32 = {
+	match (awidth(gv, t)) {
+	case let w: f32 =>
+		put_glyphs(gv, t, x, y, z, x + max_w, col, a);
+		return w * z;
+	case void => void;
+	};
+	// a row is drawn right away: the shapes collected so far must not end up on top of it
+	bflush(&gv.sb, ren, null);
+	match (grow(gv, ren, key, t, plain_lang())) {
+	case let row: *row_cache =>
+		let c = col;
+		draw_row_z(gv, ren, th, row, x, y, z, max_w, a, &c);
+		return row.w * z;
+	case null =>
+		return 0.0f32;
+	};
+};
+
+// Width of t at zoom 1; 0 while its row texture is not there yet.
+fn gmeasure(gv: *gview, ren: *opaque, key: size, t: []u8) f32 = {
+	match (awidth(gv, t)) {
+	case let w: f32 =>
+		return w;
+	case void => void;
+	};
+	match (grow(gv, ren, key, t, plain_lang())) {
+	case let row: *row_cache =>
+		return row.w;
+	case null =>
+		return 0.0f32;
+	};
+};
+
+// Splits the code of a card into colored runs.
+fn lex_card(gv: *gview, i: size) void = {
+	const c = &gv.cards[i];
+	const lang = gv.g.files[gv.g.nodes[i].file].lang;
+	for (let j = 0z; j < len(c.lines); j += 1) {
+		const line = c.lines[j];
+		syntax::highlight_line(lang, syntax::NORMAL, line, &gv.pv.tmp);
+		const sp = gv.pv.tmp;
+		let si = 0z;
+		let p = 0z;
+		let x = 0.0f32;
+		for (p < len(line)) {
+			if (line[p] == 32) {
+				x += gv.sp;
+				p += 1;
+				continue;
+			};
+			for (si < len(sp) && sp[si].end <= p) {
+				si += 1;
+			};
+			let kind = 0u8;
+			let stop = len(line);
+			if (si < len(sp)) {
+				if (sp[si].start <= p) {
+					kind = sp[si].kind: u8;
+					stop = sp[si].end;
+				} else {
+					stop = sp[si].start;
+				};
+			};
+			if (stop > len(line)) {
+				stop = len(line);
+			};
+			const from = p;
+			const x0 = x;
+			for (p < stop && line[p] != 32) {
+				const (pi, k, n) = glyph_at(line, p);
+				if (n == 0 || pi == NPAGE) {
+					p += 1;
+					continue;
+				};
+				x += gv.pages[pi].adv[k];
+				p += n;
+			};
+			append(c.runs, run {
+				line = j: u8, kind = kind, from = from: u16, to = p: u16, x0 = x0, x1 = x,
+			})!;
+		};
+	};
+	c.lexed = true;
+};
+
+// Makes sure the runs of a card are there. false: this frame has spent its time, the card
+// has to wait for the next one.
+fn card_runs(gv: *gview, i: size) bool = {
+	if (gv.cards[i].lexed) {
+		return true;
+	};
+	if (gv.row_ns > ROW_BUDGET_NS) {
+		gv.row_wait = true;
+		return false;
+	};
+	const t0 = sdl_get_ticks_ns();
+	lex_card(gv, i);
+	gv.row_ns += sdl_get_ticks_ns() - t0;
+	return true;
 };
 
 // ---- edges ----
@@ -857,134 +1386,132 @@ fn garland_color(th: *theme::theme, e: size) theme::rgb = {
 	};
 };
 
-fn draw_card_edges(gv: *gview, th: *theme::theme, ren: *opaque, detail: bool, has_hot: bool, hot: size) void = {
+fn card_edge(gv: *gview, th: *theme::theme, e: size, has_hot: bool, is_hot: bool) void = {
 	const s = gv.scale;
 	const z = gv.zoom;
-	for (let e = 0z; e < len(gv.g.edges); e += 1) {
-		const ed = gv.g.edges[e];
-		const is_hot = has_hot && (ed.from == hot || ed.to == hot);
-		if (!detail && !is_hot) {
-			continue;
+	const ed = gv.g.edges[e];
+	const na = &gv.g.nodes[ed.from];
+	const nb = &gv.g.nodes[ed.to];
+	if (na.hidden || nb.hidden) {
+		return;
+	};
+	const ax = to_sx(gv, na.x);
+	const ay = to_sy(gv, na.y);
+	const bx = to_sx(gv, nb.x);
+	const by = to_sy(gv, nb.y);
+	if (!on_screen(gv, ax, ay, bx, by)) {
+		return;
+	};
+	// Without a focused card only links between cards that are both on the screen are drawn;
+	// links that run off to far away files would only cover the picture with lines.
+	if (!is_hot && !(in_area(gv, ax, ay) && in_area(gv, bx, by))) {
+		return;
+	};
+	let alpha = 0.32f32;
+	if (has_hot) {
+		alpha = if (is_hot) 0.95f32 else 0.06f32;
+	};
+	let col = if (is_hot) th.accent else node_color(gv, th, ed.to);
+	if (th.hearth) {
+		col = if (is_hot) th.accent else garland_color(th, e);
+		if (!has_hot) {
+			alpha = 0.6f32;
 		};
-		const na = &gv.g.nodes[ed.from];
-		const nb = &gv.g.nodes[ed.to];
-		if (na.hidden || nb.hidden) {
-			continue;
-		};
-		const ax = to_sx(gv, na.x);
-		const ay = to_sy(gv, na.y);
-		const bx = to_sx(gv, nb.x);
-		const by = to_sy(gv, nb.y);
-		if (!on_screen(gv, ax, ay, bx, by)) {
-			continue;
-		};
-		// Without a focused card only links between cards that are both on the screen are drawn;
-		// links that run off to far away files would only cover the picture with lines.
-		if (!is_hot && !(in_area(gv, ax, ay) && in_area(gv, bx, by))) {
-			continue;
-		};
-		let alpha = 0.32f32;
-		if (has_hot) {
-			alpha = if (is_hot) 0.95f32 else 0.06f32;
-		};
-		let col = if (is_hot) th.accent else node_color(gv, th, ed.to);
-		if (th.hearth) {
-			col = if (is_hot) th.accent else garland_color(th, e);
-			if (!has_hot) {
-				alpha = 0.6f32;
+	};
+	let hw = (if (is_hot) 1.7f32 else 1.0f32) * s * (if (z < 0.5f32) 0.5f32 + z else 1.0f32);
+	if (hw < 0.6f32) {
+		hw = 0.6f32;
+	};
+	const head = 12.0f32 * s * (if (z < 0.6f32) 0.6f32 + z * 0.5f32 else 1.0f32);
+	if (th.hearth) {
+		// soft halo under the line, like a lit string of bulbs
+		arrow_between(gv, ax, ay, na.w * z / 2.0f32 + 3.0f32 * z, na.h * z / 2.0f32 + 3.0f32 * z,
+			bx, by, nb.w * z / 2.0f32 + 5.0f32 * z, nb.h * z / 2.0f32 + 5.0f32 * z, hw * 3.4f32, head, col, alpha * 0.16f32);
+	};
+	arrow_between(gv, ax, ay, na.w * z / 2.0f32 + 3.0f32 * z, na.h * z / 2.0f32 + 3.0f32 * z,
+		bx, by, nb.w * z / 2.0f32 + 5.0f32 * z, nb.h * z / 2.0f32 + 5.0f32 * z, hw, head, col, alpha);
+};
+
+fn draw_card_edges(gv: *gview, th: *theme::theme, ren: *opaque, detail: bool, has_hot: bool, hot: size) void = {
+	if (detail) {
+		// both ends of such a link are on the screen, so the cards on the screen lead to all of them
+		for (let k = 0z; k < len(gv.vis); k += 1) {
+			const i = gv.vis[k];
+			const ls = graph::links_of(&gv.g, i);
+			for (let l = 0z; l < len(ls); l += 1) {
+				const ed = gv.g.edges[ls[l]];
+				if (ed.from != i || (has_hot && (ed.from == hot || ed.to == hot))) {
+					continue;
+				};
+				card_edge(gv, th, ls[l], has_hot, false);
 			};
 		};
-		let hw = (if (is_hot) 1.7f32 else 1.0f32) * s * (if (z < 0.5f32) 0.5f32 + z else 1.0f32);
-		if (hw < 0.6f32) {
-			hw = 0.6f32;
+	};
+	// the links of the focused card go on top
+	if (has_hot) {
+		const ls = graph::links_of(&gv.g, hot);
+		for (let l = 0z; l < len(ls); l += 1) {
+			card_edge(gv, th, ls[l], true, true);
 		};
-		const head = 12.0f32 * s * (if (z < 0.6f32) 0.6f32 + z * 0.5f32 else 1.0f32);
-		if (th.hearth) {
-			// soft halo under the line, like a lit string of bulbs
-			arrow_between(gv, ax, ay, na.w * z / 2.0f32 + 3.0f32 * z, na.h * z / 2.0f32 + 3.0f32 * z,
-				bx, by, nb.w * z / 2.0f32 + 5.0f32 * z, nb.h * z / 2.0f32 + 5.0f32 * z, hw * 3.4f32, head, col, alpha * 0.16f32);
-		};
-		arrow_between(gv, ax, ay, na.w * z / 2.0f32 + 3.0f32 * z, na.h * z / 2.0f32 + 3.0f32 * z,
-			bx, by, nb.w * z / 2.0f32 + 5.0f32 * z, nb.h * z / 2.0f32 + 5.0f32 * z, hw, head, col, alpha);
 	};
 	flush_edges(gv, ren);
 };
 
 // Arrows between whole files; the thicker, the more links.
 fn draw_file_edges(gv: *gview, th: *theme::theme, ren: *opaque, has_hot: bool, hot_file: size) void = {
-	const nf = len(gv.g.files);
-	if (nf == 0 || nf > 400) {
+	// counted per pair of files by the graph, whenever the links or the view change
+	const fl = gv.g.flinks;
+	if (len(fl) == 0 || len(gv.frames) != len(gv.g.files)) {
 		return;
-	};
-	if (len(gv.fw) != nf * nf) {
-		free(gv.fw);
-		gv.fw = alloc([0.0f32...], nf * nf)!;
-	} else {
-		for (let i = 0z; i < len(gv.fw); i += 1) {
-			gv.fw[i] = 0.0f32;
-		};
-	};
-	for (let e = 0z; e < len(gv.g.edges); e += 1) {
-		const na = &gv.g.nodes[gv.g.edges[e].from];
-		const nb = &gv.g.nodes[gv.g.edges[e].to];
-		if (na.hidden || nb.hidden || na.file == nb.file) {
-			continue;
-		};
-		gv.fw[na.file * nf + nb.file] += 1.0f32;
 	};
 	const s = gv.scale;
 	const z = gv.zoom;
-	let pairs = 0z;
-	for (let i = 0z; i < len(gv.fw); i += 1) {
-		if (gv.fw[i] > 0.0f32) {
-			pairs += 1;
-		};
-	};
+	let pairs = len(fl);
 	// Keep the strongest links only (about 36 arrows at most).
 	let min_w = 1.0f32;
 	for (let tries = 0z; tries < 14 && pairs > 14 && !has_hot; tries += 1) {
 		min_w = if (min_w < 3.0f32) min_w + 1.0f32 else min_w * 1.5f32;
 		pairs = 0;
-		for (let i = 0z; i < len(gv.fw); i += 1) {
-			if (gv.fw[i] >= min_w) {
+		for (let i = 0z; i < len(fl); i += 1) {
+			if (fl[i].w >= min_w) {
 				pairs += 1;
 			};
 		};
 	};
-	for (let i = 0z; i < nf; i += 1) {
-		for (let j = 0z; j < nf; j += 1) {
-			const w = gv.fw[i * nf + j];
-			if (w == 0.0f32 || !gv.frames[i].shown || !gv.frames[j].shown) {
-				continue;
-			};
-			const fa = &gv.frames[i];
-			const fb = &gv.frames[j];
-			const ax = to_sx(gv, (fa.x0 + fa.x1) / 2.0f32);
-			const ay = to_sy(gv, (fa.y0 + fa.y1) / 2.0f32);
-			const bx = to_sx(gv, (fb.x0 + fb.x1) / 2.0f32);
-			const by = to_sy(gv, (fb.y0 + fb.y1) / 2.0f32);
-			if (!on_screen(gv, ax, ay, bx, by)) {
-				continue;
-			};
-			// Without a focused file only the strongest links are drawn, so the overview stays readable;
-			// with one, all its links (and nothing else).
-			if (has_hot && i != hot_file && j != hot_file) {
-				continue;
-			};
-			if (!has_hot && w < min_w) {
-				continue;
-			};
-			let hw = (0.9f32 + 0.22f32 * math::sqrtf64(w: f64): f32) * s;
-			if (hw > 3.2f32 * s) {
-				hw = 3.2f32 * s;
-			};
-			if (z < 0.3f32) {
-				hw *= 1.5f32;
-			};
-			arrow_between(gv, ax, ay, (fa.x1 - fa.x0) * z / 2.0f32, (fa.y1 - fa.y0) * z / 2.0f32,
-				bx, by, (fb.x1 - fb.x0) * z / 2.0f32 + 4.0f32 * s, (fb.y1 - fb.y0) * z / 2.0f32 + 4.0f32 * s,
-				hw, (9.0f32 + 2.0f32 * hw / s) * s, th.accent, if (has_hot) 0.85f32 else 0.40f32);
+	for (let k = 0z; k < len(fl); k += 1) {
+		const i = fl[k].from;
+		const j = fl[k].to;
+		const w = fl[k].w;
+		if (!gv.frames[i].shown || !gv.frames[j].shown) {
+			continue;
 		};
+		const fa = &gv.frames[i];
+		const fb = &gv.frames[j];
+		const ax = to_sx(gv, (fa.x0 + fa.x1) / 2.0f32);
+		const ay = to_sy(gv, (fa.y0 + fa.y1) / 2.0f32);
+		const bx = to_sx(gv, (fb.x0 + fb.x1) / 2.0f32);
+		const by = to_sy(gv, (fb.y0 + fb.y1) / 2.0f32);
+		if (!on_screen(gv, ax, ay, bx, by)) {
+			continue;
+		};
+		// Without a focused file only the strongest links are drawn, so the overview stays readable;
+		// with one, all its links (and nothing else).
+		if (has_hot && i != hot_file && j != hot_file) {
+			continue;
+		};
+		if (!has_hot && w < min_w) {
+			continue;
+		};
+		let hw = (0.9f32 + 0.22f32 * math::sqrtf64(w: f64): f32) * s;
+		if (hw > 3.2f32 * s) {
+			hw = 3.2f32 * s;
+		};
+		if (z < 0.3f32) {
+			hw *= 1.5f32;
+		};
+		arrow_between(gv, ax, ay, (fa.x1 - fa.x0) * z / 2.0f32, (fa.y1 - fa.y0) * z / 2.0f32,
+			bx, by, (fb.x1 - fb.x0) * z / 2.0f32 + 4.0f32 * s, (fb.y1 - fb.y0) * z / 2.0f32 + 4.0f32 * s,
+			hw, (9.0f32 + 2.0f32 * hw / s) * s, th.accent, if (has_hot) 0.85f32 else 0.40f32);
 	};
 	flush_edges(gv, ren);
 };
@@ -1234,7 +1761,12 @@ fn draw_group_labels(a: *app, full: *canvas, th: *theme::theme) void = {
 			continue;
 		};
 		const name = folder_title(gv, gv.g.group_names[k]);
-		const row = grow(gv, full.ren, 9000000 + k * 4, strings::toutf8(name), plain_lang());
+		const row = match (grow(gv, full.ren, 9000000 + k * 4, strings::toutf8(name), plain_lang())) {
+		case let r: *row_cache =>
+			yield r;
+		case null =>
+			continue;
+		};
 		let sc = labz;
 		const maxw = w - 40.0f32 * s;
 		if (maxw < 30.0f32 * s) {
@@ -1270,9 +1802,10 @@ fn draw_frame_boxes(a: *app, full: *canvas, th: *theme::theme) void = {
 		const r = 18.0f32 * s * z;
 		const tint = file_color(gv, i);
 		const sel = gv.has_fsel && gv.fsel == i;
-		rrect(u, full.ren, x, y, w, h, r, if (sel) th.accent else tint, if (sel) 0.9f32 else if (gv.color_file) 0.55f32 else 0.16f32);
-		rrect(u, full.ren, x + 1.5f32 * s, y + 1.5f32 * s, w - 3.0f32 * s, h - 3.0f32 * s, r, panel_color(th, 0.045f32), 0.94f32);
+		brrect(&gv.sb, u.retro, x, y, w, h, r, if (sel) th.accent else tint, if (sel) 0.9f32 else if (gv.color_file) 0.55f32 else 0.16f32);
+		brrect(&gv.sb, u.retro, x + 1.5f32 * s, y + 1.5f32 * s, w - 3.0f32 * s, h - 3.0f32 * s, r, panel_color(th, 0.045f32), 0.94f32);
 	};
+	bflush(&gv.sb, full.ren, null);
 };
 
 // File names, drawn over the cards.
@@ -1298,11 +1831,14 @@ fn draw_frame_labels(a: *app, full: *canvas, th: *theme::theme) void = {
 		if (x > gv.ax + gv.aw || y > gv.ay + gv.ah || x + w < gv.ax || y + h < gv.ay) {
 			continue;
 		};
-		const title = frame_title(gv, gv.g.files[i].path);
-		const row = grow(gv, full.ren, 8000000 + i * 4, strings::toutf8(title), plain_lang());
-		let lw = row.w * labz;
 		const maxw = w - 20.0f32 * s;
 		if (maxw < 24.0f32 * s) {
+			continue;
+		};
+		const title = strings::toutf8(frame_title(gv, gv.g.files[i].path));
+		const key = 8000000 + i * 4;
+		let lw = gmeasure(gv, full.ren, key, title) * labz;
+		if (lw <= 0.0f32) {
 			continue;
 		};
 		let sc = labz;
@@ -1312,17 +1848,42 @@ fn draw_frame_labels(a: *app, full: *canvas, th: *theme::theme) void = {
 		};
 		const ly = y + 6.0f32 * s * labz;
 		const hot = (gv.drag == drag_kind::FILE && gv.drag_file == i) || (gv.has_fsel && gv.fsel == i);
-		rrect(u, full.ren, x + 8.0f32 * s, ly - 3.0f32 * s, lw + 16.0f32 * s, gv.g_lh * sc + 8.0f32 * s, 8.0f32 * s, panel_color(th, 0.12f32), if (hot) 0.98f32 else 0.86f32);
-		draw_row_z(gv, full.ren, th, row, x + 16.0f32 * s, ly + s, sc, lw + 2.0f32, 0.96f32, if (hot) &th.accent else &th.fg);
+		brrect(&gv.sb, u.retro, x + 8.0f32 * s, ly - 3.0f32 * s, lw + 16.0f32 * s, gv.g_lh * sc + 8.0f32 * s, 8.0f32 * s, panel_color(th, 0.12f32), if (hot) 0.98f32 else 0.86f32);
+		gtext(gv, full.ren, th, key, title, x + 16.0f32 * s, ly + s, sc, lw + 2.0f32, if (hot) th.accent else th.fg, 0.96f32);
 	};
+	bflush(&gv.sb, full.ren, null);
+	flush_text(gv, full.ren);
 };
 
 // ---- cards ----
 
-fn draw_card(a: *app, full: *canvas, th: *theme::theme, i: size, dim: bool) void = {
+// Colors of a card in this frame.
+type cstyle = struct {
+	kcol: theme::rgb,
+	// Opacity of everything that is not the focus.
+	k: f32,
+	frozen: bool,
+	lit: bool,
+};
+
+fn card_style(gv: *gview, th: *theme::theme, i: size, dim: bool) cstyle = {
+	let kcol = node_color(gv, th, i);
+	const frozen = th.hearth && dim;
+	// Hearth: cards next to the focus glow amber, the rest frost over
+	const lit = th.hearth && !dim && (gv.has_sel || gv.has_hover) && gv.near[i];
+	if (frozen) {
+		kcol = theme::frost(kcol, 60);
+	} else if (lit) {
+		kcol = th.accent;
+	};
+	return cstyle { kcol = kcol, k = if (dim) 0.4f32 else 1.0f32, frozen = frozen, lit = lit };
+};
+
+// The box of a card, and its code when that is drawn as bars; all of it goes into gv.sb.
+fn card_box(a: *app, th: *theme::theme, i: size, dim: bool, lod: code_lod) void = {
 	const gv = &a.gv;
-	const u = &a.u;
-	const ren = full.ren;
+	const b = &gv.sb;
+	const retro = a.u.retro;
 	const s = gv.scale;
 	const z = gv.zoom;
 	const n = &gv.g.nodes[i];
@@ -1333,16 +1894,8 @@ fn draw_card(a: *app, full: *canvas, th: *theme::theme, i: size, dim: bool) void
 	const selected = gv.has_sel && gv.sel == i;
 	const hovered = gv.has_hover && gv.hover == i;
 	const editing = gv.editing && gv.edit_node == i;
-	let kcol = node_color(gv, th, i);
-	const k = if (dim) 0.4f32 else 1.0f32;
-	const frozen = th.hearth && dim;
-	// Hearth: cards next to the focus glow amber, the rest frost over
-	const lit = th.hearth && !dim && (gv.has_sel || gv.has_hover) && gv.near[i];
-	if (frozen) {
-		kcol = theme::frost(kcol, 60);
-	} else if (lit) {
-		kcol = th.accent;
-	};
+	const st = card_style(gv, th, i, dim);
+	const k = st.k;
 	const r = 10.0f32 * s * z;
 
 	let edge_a = 0.22f32;
@@ -1352,65 +1905,146 @@ fn draw_card(a: *app, full: *canvas, th: *theme::theme, i: size, dim: bool) void
 	if (selected) {
 		edge_a = 1.0f32;
 	};
-	if (lit && !selected) {
+	if (st.lit && !selected) {
 		edge_a = 0.75f32;
 	};
-	const ecol = if (selected) th.accent else kcol;
-	rrect(u, ren, x - 1.5f32 * s * z, y - 1.5f32 * s * z, w + 3.0f32 * s * z, h + 3.0f32 * s * z, r + 1.5f32, ecol, edge_a * k);
-	rrect(u, ren, x, y, w, h, r, if (frozen) theme::frost(panel_color(th, 0.075f32), 22) else panel_color(th, 0.075f32), 0.985f32);
+	const ecol = if (selected) th.accent else st.kcol;
+	const bw = 1.5f32 * s * z;
+	brrect(b, retro, x - bw, y - bw, w + 2.0f32 * bw, h + 2.0f32 * bw, r + 1.5f32, ecol, edge_a * k);
+	brrect(b, retro, x, y, w, h, r, if (st.frozen) theme::frost(panel_color(th, 0.075f32), 22) else panel_color(th, 0.075f32), 0.985f32);
 
 	const hh = (gv.g_lh + 12.0f32 * s) * z;
-	rrect(u, ren, x, y, w, hh, r, kcol, 0.16f32 * k);
+	brrect(b, retro, x, y, w, hh, r, st.kcol, 0.16f32 * k);
+	if (n.pinned && z >= TEXT_ZOOM) {
+		brrect(b, retro, x + w - 9.0f32 * s * z, y + 5.0f32 * s * z, 5.0f32 * s * z, 5.0f32 * s * z, 2.5f32 * s * z, th.accent, 0.9f32 * k);
+	};
+	if (lod == code_lod::BOX || (editing && gv.ex > 0.5f32)) {
+		return;
+	};
 
+	const c = &gv.cards[i];
+	const pad = 12.0f32 * s * z;
+	const inner = w - 2.0f32 * pad;
+	const lh = gv.g_lh * z;
+	const ly = y + hh + 6.0f32 * s * z;
+	const bar_h = lh * 0.5f32;
+	const runs = c.fast && lod != code_lod::LINES && card_runs(gv, i);
+	if (lod == code_lod::TEXT) {
+		if (runs || !c.fast) {
+			// card_text draws the code
+			return;
+		};
+	};
+	if (runs) {
+		for (let j = 0z; j < len(c.runs); j += 1) {
+			const rn = &c.runs[j];
+			const x0 = rn.x0 * z;
+			let x1 = rn.x1 * z;
+			if (x1 > inner) {
+				x1 = inner;
+			};
+			brect(b, x + pad + x0, ly + ((rn.line: f32) + 0.28f32) * lh, x1 - x0, bar_h, kind_color(th, rn.kind), 0.8f32 * k);
+		};
+	} else {
+		const col = mix(th.fg, th.bg, 0.45f32);
+		for (let j = 0z; j < len(c.lines); j += 1) {
+			const x0 = c.lx0[j] * z;
+			let x1 = c.lx1[j] * z;
+			if (x1 > inner) {
+				x1 = inner;
+			};
+			brect(b, x + pad + x0, ly + ((j: f32) + 0.28f32) * lh, x1 - x0, bar_h, col, 0.55f32 * k);
+		};
+	};
+	if (c.more > 0) {
+		let mw = 40.0f32 * s * z;
+		if (mw > inner) {
+			mw = inner;
+		};
+		brect(b, x + pad, ly + ((len(c.lines): f32) + 0.28f32) * lh, mw, bar_h, mix(th.fg, th.bg, 0.6f32), 0.5f32 * k);
+	};
+};
+
+// The text of a card: the header, and the code when it is big enough to read.
+fn card_text(a: *app, full: *canvas, th: *theme::theme, i: size, dim: bool, lod: code_lod) void = {
+	const gv = &a.gv;
+	const ren = full.ren;
+	const s = gv.scale;
+	const z = gv.zoom;
 	// Names only when the card is big enough to read.
 	if (z < 0.26f32) {
 		return;
 	};
-	const lang = gv.g.files[n.file].lang;
+	const n = &gv.g.nodes[i];
+	const x = to_sx(gv, n.x - n.w / 2.0f32);
+	const y = to_sy(gv, n.y - n.h / 2.0f32);
+	const w = n.w * z;
+	const editing = gv.editing && gv.edit_node == i;
+	const st = card_style(gv, th, i, dim);
+	const k = st.k;
+	const hh = (gv.g_lh + 12.0f32 * s) * z;
 	const pad = 12.0f32 * s * z;
 	const ty = y + (hh - gv.g_lh * z) / 2.0f32;
 	const inner = w - 2.0f32 * pad;
-	const kind_txt = if (n.kind == graph::nkind::TYPE) "type" else "fn";
-	const kr = grow(gv, ren, i * 16 + 0, strings::toutf8(kind_txt), plain_lang());
-	draw_row_z(gv, ren, th, kr, x + pad, ty, z, inner, 0.95f32 * k, &kcol);
-	const kw = kr.w * z + 8.0f32 * s * z;
-	const nr = grow(gv, ren, i * 16 + 1, strings::toutf8(n.name), plain_lang());
-	const namecol = if (frozen) theme::frost(th.fg, 35) else th.fg;
-	draw_row_z(gv, ren, th, nr, x + pad + kw, ty, z, inner - kw, k, &namecol);
-	if (z < 0.42f32) {
+	const is_type = n.kind == graph::nkind::TYPE;
+	const kind_txt = if (is_type) "type" else "fn";
+	const kw = gtext(gv, ren, th, if (is_type) KIND_KEY + 1 else KIND_KEY, strings::toutf8(kind_txt),
+		x + pad, ty, z, inner, st.kcol, 0.95f32 * k) + 8.0f32 * s * z;
+	const namecol = if (st.frozen) theme::frost(th.fg, 35) else th.fg;
+	const nw = gtext(gv, ren, th, i * 16 + 1, strings::toutf8(n.name), x + pad + kw, ty, z, inner - kw, namecol, k);
+	if (z < TEXT_ZOOM) {
 		return;
 	};
 	// File and line, right aligned if there is room.
-	const card = &gv.cards[i];
-	const fr = grow(gv, ren, i * 16 + 2, strings::toutf8(card.label), plain_lang());
-	const fx = x + w - pad - fr.w * z;
-	if (fx > x + pad + kw + nr.w * z + 14.0f32 * s * z) {
-		const dimc = mix(th.fg, th.bg, 0.55f32);
-		draw_row_z(gv, ren, th, fr, fx, ty, z, fr.w * z + 1.0f32, k, &dimc);
+	const c = &gv.cards[i];
+	const label = strings::toutf8(c.label);
+	const lw = gmeasure(gv, ren, i * 16 + 2, label) * z;
+	const fx = x + w - pad - lw;
+	if (lw > 0.0f32 && fx > x + pad + kw + nw + 14.0f32 * s * z) {
+		gtext(gv, ren, th, i * 16 + 2, label, fx, ty, z, lw + 1.0f32, mix(th.fg, th.bg, 0.55f32), k);
 	};
-	if (n.pinned) {
-		rrect(u, ren, x + w - 9.0f32 * s * z, y + 5.0f32 * s * z, 5.0f32 * s * z, 5.0f32 * s * z, 2.5f32 * s * z, th.accent, 0.9f32 * k);
-	};
-	if (editing && gv.ex > 0.5f32) {
-		return;
-	};
-	if (z < 0.5f32) {
+	if (lod != code_lod::TEXT || (editing && gv.ex > 0.5f32)) {
 		return;
 	};
 	// Code preview.
-	let ly = y + hh + 6.0f32 * s * z;
-	for (let j = 0z; j < len(card.lines); j += 1) {
-		if (len(card.lines[j]) > 0) {
-			const row = grow(gv, ren, i * 16 + 3 + j, card.lines[j], lang);
-			draw_row_z(gv, ren, th, row, x + pad, ly, z, inner, 0.92f32 * k, null);
+	const lh = gv.g_lh * z;
+	const ly = y + hh + 6.0f32 * s * z;
+	if (c.fast) {
+		if (!c.lexed) {
+			// still bars, see card_box
+			return;
 		};
-		ly += gv.g_lh * z;
+		for (let j = 0z; j < len(c.runs); j += 1) {
+			const rn = &c.runs[j];
+			const line = c.lines[rn.line: size];
+			put_glyphs(gv, line[(rn.from: size)..(rn.to: size)], x + pad + rn.x0 * z, ly + (rn.line: f32) * lh,
+				z, x + pad + inner, kind_color(th, rn.kind), 0.92f32 * k);
+		};
+	} else {
+		const lang = gv.g.files[n.file].lang;
+		for (let j = 0z; j < len(c.lines); j += 1) {
+			if (len(c.lines[j]) == 0) {
+				continue;
+			};
+			match (grow(gv, ren, i * 16 + 3 + j, c.lines[j], lang)) {
+			case let row: *row_cache =>
+				draw_row_z(gv, ren, th, row, x + pad, ly + (j: f32) * lh, z, inner, 0.92f32 * k, null);
+			case null => void;
+			};
+		};
 	};
-	if (card.more > 0) {
-		const mr = grow(gv, ren, i * 16 + 3 + NLINES, strings::toutf8(card.more_msg), plain_lang());
-		const dimc = mix(th.fg, th.bg, 0.5f32);
-		draw_row_z(gv, ren, th, mr, x + pad, ly, z, inner, k, &dimc);
+	if (c.more > 0) {
+		gtext(gv, ren, th, i * 16 + 3 + NLINES, strings::toutf8(c.more_msg), x + pad, ly + (len(c.lines): f32) * lh,
+			z, inner, mix(th.fg, th.bg, 0.5f32), k);
 	};
+};
+
+// A single card on top of the others.
+fn draw_card(a: *app, full: *canvas, th: *theme::theme, i: size, dim: bool, lod: code_lod) void = {
+	card_box(a, th, i, dim, lod);
+	bflush(&a.gv.sb, full.ren, null);
+	card_text(a, full, th, i, dim, lod);
+	flush_text(&a.gv, full.ren);
 };
 
 // Grows the edited card to editor size and back.
@@ -1466,13 +2100,7 @@ fn draw_overlay(a: *app, full: *canvas, th: *theme::theme) void = {
 	const y = gv.ay + 12.0f32 * s;
 
 	// Title chip, top left.
-	let links = 0z;
-	for (let e = 0z; e < len(gv.g.edges); e += 1) {
-		if (!gv.g.nodes[gv.g.edges[e].from].hidden && !gv.g.nodes[gv.g.edges[e].to].hidden) {
-			links += 1;
-		};
-	};
-	const info = fmt::asprintf("{} nodes  {} links", graph::shown(&gv.g), links)!;
+	const info = fmt::asprintf("{} nodes  {} links", graph::shown(&gv.g), gv.g.links)!;
 	defer free(info);
 	const iw = text_w(u, full, info) + 28.0f32 * s;
 	rrect(u, ren, gv.ax + 12.0f32 * s, y, iw, bh, 9.0f32 * s, panel_color(th, 0.10f32), 0.92f32);
@@ -1568,6 +2196,13 @@ fn graph_frame(a: *app, full: *canvas, lay: layout, th: *theme::theme, now_ns: u
 	gv.g.aspect = 1.7f32 * lay.w / lay.h;
 	const u = &a.u;
 	const created0 = gv.created;
+	gv.tick += 1;
+	gv.row_ns = 0;
+	gv.row_wait = false;
+	atlas_measure(gv);
+	for (let i = 0z; i < NPAGE; i += 1) {
+		page_load(gv, ren, &gv.pages[i]);
+	};
 
 	// Simulation of the frames (cheap: only files move, cards keep their place) and camera.
 	update_edit_size(a, dt);
@@ -1635,12 +2270,10 @@ fn graph_frame(a: *app, full: *canvas, lay: layout, th: *theme::theme, now_ns: u
 	};
 	if (has_hot) {
 		gv.near[hot] = true;
-		for (let e = 0z; e < len(gv.g.edges); e += 1) {
-			if (gv.g.edges[e].from == hot) {
-				gv.near[gv.g.edges[e].to] = true;
-			} else if (gv.g.edges[e].to == hot) {
-				gv.near[gv.g.edges[e].from] = true;
-			};
+		const ls = graph::links_of(&gv.g, hot);
+		for (let k = 0z; k < len(ls); k += 1) {
+			const ed = gv.g.edges[ls[k]];
+			gv.near[if (ed.from == hot) ed.to else ed.from] = true;
 		};
 	};
 
@@ -1660,11 +2293,13 @@ fn graph_frame(a: *app, full: *canvas, lay: layout, th: *theme::theme, now_ns: u
 	for (sx < gv.ax + gv.aw) {
 		let sy = gy0 - math::floorf64(((gy0 - gv.ay) / gs): f64): f32 * gs;
 		for (sy < gv.ay + gv.ah) {
-			fill(ren, sx - dot / 2.0f32, sy - dot / 2.0f32, dot, dot, th.fg, 0.10f32);
+			gquad(gv, sx - dot / 2.0f32, sy, sx + dot / 2.0f32, sy, dot / 2.0f32, th.fg, 0.10f32);
 			sy += gs;
 		};
 		sx += gs;
 	};
+	// all dots in one draw call
+	flush_edges(gv, ren);
 
 	draw_group_boxes(a, full, th);
 	draw_frame_boxes(a, full, th);
@@ -1687,22 +2322,40 @@ fn graph_frame(a: *app, full: *canvas, lay: layout, th: *theme::theme, now_ns: u
 	};
 	draw_card_edges(gv, th, ren, detail, has_hot, hot);
 
-	// Cards: the dimmed ones first, the focused ones on top.
+	// Cards: all boxes in one draw call, then all text in one call per atlas page.
+	// The dimmed ones first, the focused ones on top.
+	let lod = code_lod::BOX;
+	if (z >= TEXT_ZOOM) {
+		lod = code_lod::TEXT;
+	} else if (gv.g_lh * z >= 3.0f32 && len(gv.vis) <= RUN_CARDS) {
+		lod = code_lod::RUNS;
+	} else if (gv.g_lh * z >= 1.4f32) {
+		lod = code_lod::LINES;
+	};
 	if (z >= CARD_ZOOM) {
 		for (let k = 0z; k < len(gv.vis); k += 1) {
 			const i = gv.vis[k];
 			if ((gv.has_sel && gv.sel == i) || (gv.editing && gv.edit_node == i)) {
 				continue;
 			};
-			draw_card(a, full, th, i, has_hot && !gv.near[i]);
+			card_box(a, th, i, has_hot && !gv.near[i], lod);
 		};
+		bflush(&gv.sb, ren, null);
+		for (let k = 0z; k < len(gv.vis); k += 1) {
+			const i = gv.vis[k];
+			if ((gv.has_sel && gv.sel == i) || (gv.editing && gv.edit_node == i)) {
+				continue;
+			};
+			card_text(a, full, th, i, has_hot && !gv.near[i], lod);
+		};
+		flush_text(gv, ren);
 		if (gv.has_sel && !gv.g.nodes[gv.sel].hidden && !(gv.editing && gv.edit_node == gv.sel)) {
-			draw_card(a, full, th, gv.sel, false);
+			draw_card(a, full, th, gv.sel, false, lod);
 		};
 	};
 	let ed_pace = pace { animating = false, wake_ms = 1000 };
 	if (gv.editing) {
-		draw_card(a, full, th, gv.edit_node, false);
+		draw_card(a, full, th, gv.edit_node, false, lod);
 		const n = &gv.g.nodes[gv.edit_node];
 		const hh = gv.g_lh + 12.0f32 * gv.scale;
 		const x = to_sx(gv, n.x - n.w / 2.0f32) + 6.0f32 * gv.scale;
@@ -1736,7 +2389,7 @@ fn graph_frame(a: *app, full: *canvas, lay: layout, th: *theme::theme, now_ns: u
 		};
 	};
 	return pace {
-		animating = moving || ed_pace.animating || gv.ex > 0.0f32 && gv.ex < 0.995f32 && gv.editing,
+		animating = moving || gv.row_wait || ed_pace.animating || gv.ex > 0.0f32 && gv.ex < 0.995f32 && gv.editing,
 		wake_ms = ed_pace.wake_ms,
 	};
 };
