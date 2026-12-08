@@ -534,7 +534,7 @@ export fn stage_hunk(
 	case void => return dup("Could not write a temporary file");
 	};
 	defer {
-		os::remove(file)!;
+		os::remove(file): void;
 		free(file);
 	};
 	const res = run(r.top, ["apply", "--cached", "--unidiff-zero", "--recount",
@@ -600,7 +600,7 @@ export fn blame_of(r: *repo, p: str, text: []u8) (blame | void) = {
 	case void => return;
 	};
 	defer {
-		os::remove(file)!;
+		os::remove(file): void;
 		free(file);
 	};
 	const res = run(r.top, ["blame", "--porcelain", "--contents", file, "--", p], false);

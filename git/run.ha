@@ -28,9 +28,9 @@ export fn set_passphrase(pass: str) bool = {
 		case size => yield true;
 		case io::error => yield false;
 		};
-		io::close(f)!;
+		io::close(f): void;
 		if (!ok) {
-			os::remove(path)!;
+			os::remove(path): void;
 			free(path);
 			return false;
 		};
@@ -74,11 +74,11 @@ fn stash(data: []u8) (str | void) = {
 			case size => yield true;
 			case io::error => yield false;
 			};
-			io::close(f)!;
+			io::close(f): void;
 			if (wrote) {
 				return path;
 			};
-			os::remove(path)!;
+			os::remove(path): void;
 			free(path);
 			return;
 		case =>
