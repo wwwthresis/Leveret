@@ -1,5 +1,6 @@
 use ascii;
 use bytes;
+use encoding::utf8;
 use fmt;
 use fs;
 use io;
@@ -468,12 +469,39 @@ fn notify(c: *client, method: str, params: str) void = {
 	queue(c, body);
 };
 
+// Text as valid UTF-8: stray bytes become U+FFFD. A file in another encoding is still sent to
+// the server, instead of taking the editor down.
+fn lossy(text: []u8) str = {
+	let out: []u8 = [];
+	let d = utf8::decode(text);
+	for (true) {
+		const start = d.offs;
+		match (utf8::next(&d)) {
+		case rune =>
+			append(out, text[start..d.offs]...)!;
+		case done =>
+			break;
+		case utf8::invalid =>
+			append(out, [0xef, 0xbf, 0xbd]...)!;
+			// the decoder skips the byte that gave it away too; that one may be fine
+			d.offs = start + 1;
+		case utf8::more =>
+			append(out, [0xef, 0xbf, 0xbd]...)!;
+			d.offs = start + 1;
+		};
+	};
+	// every byte in out is a whole character or U+FFFD
+	return strings::fromutf8_unsafe(out);
+};
+
 export fn open(c: *client, path: str, text: []u8) void = {
 	let uri = path_to_uri(path);
 	defer free(uri);
 	let u = json::encode(uri);
 	defer free(u);
-	let t = json::encode(strings::fromutf8(text) as str: json::value);
+	const clean = lossy(text);
+	defer free(clean);
+	let t = json::encode(clean: json::value);
 	defer free(t);
 	let l = json::encode(c.lang);
 	defer free(l);
@@ -488,7 +516,9 @@ export fn change(c: *client, path: str, version: u32, text: []u8) void = {
 	defer free(uri);
 	let u = json::encode(uri);
 	defer free(u);
-	let t = json::encode(strings::fromutf8(text) as str: json::value);
+	const clean = lossy(text);
+	defer free(clean);
+	let t = json::encode(clean: json::value);
 	defer free(t);
 	let p = fmt::asprintf(
 		`{{"textDocument":{{"uri":{},"version":{}}},"contentChanges":[{{"text":{}}}]}}`,
@@ -563,7 +593,13 @@ fn parse_one(c: *client) bool = {
 	case let i: size => yield i;
 	case => return false;
 	};
-	let hdr = strings::fromutf8(c.inbuf[..end]) as str;
+	let hdr = match (strings::fromutf8(c.inbuf[..end])) {
+	case let h: str => yield h;
+	case =>
+		// not a header at all, resync past it
+		delete(c.inbuf[..end + len(sep)]);
+		return true;
+	};
 	let n = 0z;
 	let it = strings::tokenize(hdr, "\r\n");
 	for (true) {
@@ -571,7 +607,9 @@ fn parse_one(c: *client) bool = {
 		case let l: str => yield l;
 		case done => break;
 		};
-		if (strings::hasprefix(ascii::strlower(line)!, "content-length:")) {
+		const lower = ascii::strlower(line)!;
+		defer free(lower);
+		if (strings::hasprefix(lower, "content-length:")) {
 			let v = strings::trim(strings::sub(line, 15, strings::end));
 			n = match (strconv::stoz(v)) {
 			case let z: size => yield z;
@@ -963,4 +1001,14 @@ export fn take_events(c: *client) []event = {
 	assert(language_id("/home/u/Загрузки/Leveret/main.rs") == "rust");
 	assert(language_id("/home/u/Загрузки/Leveret/README") == "");
 	assert(basename("/home/u/Загрузки/Leveret") == "Leveret");
+};
+
+@test fn lossy_text_is_valid() void = {
+	const raw: [_]u8 = ['a', 0xe9, 'b', 0xe2, 0x82];
+	const s = lossy(raw);
+	defer free(s);
+	assert(s == "a\uFFFDb\uFFFD\uFFFD");
+	const ok = lossy(strings::toutf8("é😀"));
+	defer free(ok);
+	assert(ok == "é😀");
 };
