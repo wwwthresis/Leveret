@@ -28,6 +28,9 @@ export type config = struct {
 	git_blame: bool,
 	// Code minimap next to the scrollbar.
 	minimap: bool,
+	// Commands for Ctrl+Shift+B and for the check after a save; empty means look at the project.
+	build: str,
+	check: str,
 	// `lsp.<language> = command` overrides; an empty command switches that language off.
 	servers: []server,
 	// Lines that couldn't be understood, for the caller to report.
@@ -50,6 +53,8 @@ export fn new() config = config {
 	git = true,
 	git_blame = true,
 	minimap = true,
+	build = strings::dup("")!,
+	check = strings::dup("")!,
 	servers = [],
 	problems = [],
 };
@@ -57,6 +62,8 @@ export fn new() config = config {
 export fn finish(c: *config) void = {
 	free(c.font);
 	free(c.theme);
+	free(c.build);
+	free(c.check);
 	for (let sv .. c.servers) {
 		free(sv.lang);
 		free(sv.cmd);
@@ -268,6 +275,12 @@ fn set(c: *config, key: str, val: str) bool = {
 		case =>
 			return false;
 		};
+	case "build" =>
+		free(c.build);
+		c.build = strings::dup(val)!;
+	case "check" =>
+		free(c.check);
+		c.check = strings::dup(val)!;
 	case "minimap" =>
 		switch (val) {
 		case "true", "yes", "on" =>
@@ -425,4 +438,13 @@ fn set(c: *config, key: str, val: str) bool = {
 	const c = with_theme("", "light");
 	defer free(c);
 	assert(c == "theme = light\n");
+};
+
+@test fn build_commands_are_kept() void = {
+	let c = new();
+	defer finish(&c);
+	assert(c.build == "" && c.check == "");
+	parse(&c, "build = make all\ncheck = off\n");
+	assert(c.build == "make all" && c.check == "off");
+	assert(len(c.problems) == 0);
 };
