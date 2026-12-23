@@ -188,6 +188,7 @@ type app = struct {
 	recent: []str,
 	greet: greet,
 	term: tpanel,
+	bp: bpanel,
 	l: lstate,
 	g: gstate,
 	// editor area height and bottom edge of the last frame, for dragging the panel's top edge
@@ -820,6 +821,7 @@ fn do_save(a: *app) void = {
 		d.overwrite_armed = false;
 		ui_refresh(&a.u);
 		lsp_saved(a, d);
+		build_saved(a, d.path);
 		git_poke(a);
 		say(a, "Saved");
 	} else {
@@ -1371,6 +1373,10 @@ fn run_action(a: *app, act: action) void = {
 		git_action(a, act);
 	case action::TERMINAL =>
 		tpanel_toggle(a);
+	case action::BUILD =>
+		bpanel_toggle(a);
+	case action::BUILD_RUN =>
+		build_run(a);
 	case action::EXTERNAL_TERMINAL =>
 		external_terminal(a);
 	case action::FOCUS_FIND =>
@@ -1858,6 +1864,10 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 		open_find(a);
 	} else if (k.key == SDLK_F3) {
 		run_action(a, action::FIND_NEXT);
+	} else if (ctrl && shift && is_letter(k.key, SDLK_B)) {
+		build_run(a);
+	} else if (k.key == SDLK_F8) {
+		build_next(a, shift);
 	} else if (ctrl && is_letter(k.key, SDLK_B)) {
 		a.u.sb_open = !a.u.sb_open;
 	} else if (ctrl && is_letter(k.key, SDLK_A)) {
@@ -2044,6 +2054,7 @@ export fn main() void = {
 		cfg_indent = cfg.indent,
 		recent = session::recent_load(),
 		term = tpanel_new(),
+		bp = bpanel_new(),
 		l = lsp_new(),
 		g = git_new(),
 		term_area_h = 1.0,
@@ -2072,6 +2083,7 @@ export fn main() void = {
 		gv = gview_new(gfont, scale),
 	};
 	lsp_configure(&a.l, &cfg);
+	bpanel_configure(&a.bp, &cfg);
 	git_configure(&a, cfg.git, cfg.git_blame);
 	a.v.bars = true;
 	a.v2.bars = true;
@@ -2176,6 +2188,8 @@ export fn main() void = {
 				lsp_hover_clear(&a);
 				if (in_panel(&a.term, a.u.mx, a.u.my)) {
 					tpanel_wheel(&a.term, w.dy);
+				} else if (in_bpanel(&a.bp, a.u.mx, a.u.my)) {
+					bpanel_wheel(&a.bp, w.dy);
 				} else if (a.gv.active && a.u.mx > a.u.sb_cur && !ui_modal(&a.u)) {
 					graph_wheel(&a, w.dy, (sdl_get_mod_state() & KMOD_CTRL) != 0);
 				} else if (cur(&a).pic != null && a.u.mx > a.u.sb_cur && !ui_modal(&a.u)) {
@@ -2199,11 +2213,12 @@ export fn main() void = {
 				if (m.kind == 0) {
 					ui_mouse_move(&a.u, mxp, myp, a.scale, cw: f32);
 					if (!a.gv.active && !ui_modal(&a.u) && !a.dragging_text && mxp > a.u.sb_cur
-							&& !in_panel(&a.term, mxp, myp) && a.u.menu == action::NONE) {
+							&& !in_panel(&a.term, mxp, myp) && !in_bpanel(&a.bp, mxp, myp) && a.u.menu == action::NONE) {
 						lsp_hover_move(&a, mxp, myp);
 					} else {
 						lsp_hover_clear(&a);
 					};
+					bpanel_move(&a, mxp, myp);
 					if (a.term.selecting || a.term.resizing) {
 						tpanel_move(&a, mxp, myp, a.term_area_h, a.term_area_bottom);
 					};
@@ -2226,7 +2241,7 @@ export fn main() void = {
 						editor::set_cursor(&cur(&a).ed, pos, true);
 						a.last_input = sdl_get_ticks();
 					};
-				} else if (m.kind == 1 && m.button == 1 && tpanel_down(&a, mxp, myp)) {
+				} else if (m.kind == 1 && m.button == 1 && (tpanel_down(&a, mxp, myp) || bpanel_down(&a, mxp, myp))) {
 					a.last_input = sdl_get_ticks();
 				} else if (m.kind == 1 && m.button != 1 && a.gv.active && !ui_modal(&a.u) && in_area(&a.gv, mxp, myp)) {
 					graph_down(&a, mxp, myp, m.clicks, m.button);
@@ -2249,6 +2264,7 @@ export fn main() void = {
 					};
 				} else if (m.kind == 2) {
 					tpanel_up(&a.term);
+					a.bp.resizing = false;
 					ui_mouse_up(&a.u);
 					a.dragging_text = false;
 					a.v.drag = 0;
@@ -2368,10 +2384,11 @@ export fn main() void = {
 		};
 		a.u.recent = a.recent;
 		a.u.term_on = a.term.open;
+		a.u.build_on = a.bp.open;
 		a.u.tab_active = a.active;
 		a.u.line = buffer::line_of(&cur(&a).ed.buf, cur(&a).ed.cur) + 1;
 		a.u.col = column_of(&cur(&a).ed);
-		const lsp_wait = lsp_tick(&a);
+		const lsp_wait = lsp_tick(&a) || build_tick(&a);
 		const git_wait = git_tick(&a);
 
 		sdl_get_current_render_output_size(ren, &cw, &ch);
@@ -2396,6 +2413,7 @@ export fn main() void = {
 			lh = ttf_get_font_line_skip(a.font): f32, scale = a.scale,
 		};
 		const term_h = tpanel_height(&a.term, lay.h, dt);
+		const bp_h = bpanel_height(&a.bp, lay.h, dt);
 		a.term_area_h = lay.h;
 		a.term_area_bottom = lay.y + lay.h;
 		let ecv = full;
@@ -2404,7 +2422,7 @@ export fn main() void = {
 		ecv.ox = lay.x;
 		ecv.oy = lay.y;
 		ecv.w = lay.w;
-		ecv.h = lay.h - term_h;
+		ecv.h = lay.h - term_h - bp_h;
 
 		// Background. The window buffer is premultiplied, so the color is multiplied by alpha by hand.
 		const a8 = (a.th.opacity * 255.0f32): u8;
@@ -2464,6 +2482,10 @@ export fn main() void = {
 		if (tpanel_poll(&a.term)) {
 			p.animating = true;
 		};
+		bpanel_draw(&a, &full, &a.th, lay, bp_h, term_h);
+		if (bpanel_busy(&a.bp)) {
+			p.animating = true;
+		};
 		tpanel_draw(&a, &full, &a.th, lay, term_h);
 		if (tpanel_busy(&a.term)) {
 			p.animating = true;
@@ -2497,6 +2519,7 @@ export fn main() void = {
 	session::recent_finish(&a.recent);
 	greet_finish(&a.greet);
 	tpanel_finish(&a.term);
+	bpanel_finish(&a.bp);
 	lsp_finish(&a.l);
 	git_finish(&a);
 	edit_close(&a, true);

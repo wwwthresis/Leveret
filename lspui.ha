@@ -393,6 +393,7 @@ fn lsp_marks(a: *app) void = {
 			if (it.severity == 2) a.u.lsp_warn += 1;
 		};
 	};
+	build_marks(a, d);
 };
 
 // ---- hover ----
@@ -444,6 +445,7 @@ fn lsp_hover_ask(a: *app) void = {
 			};
 		};
 	};
+	build_messages(a, d, pos, &msgs);
 	if (len(msgs) > 0) {
 		drop(l.hov_diag);
 		l.hov_diag = strings::join("\n", msgs...)!;

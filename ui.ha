@@ -99,6 +99,8 @@ type action = enum u8 {
 	SEARCH,
 	SEARCH_HIT,
 	SPLIT,
+	BUILD,
+	BUILD_RUN,
 };
 
 type hit = struct {
@@ -150,6 +152,7 @@ const project_items: [_]item = [
 	item { label = "New project…", hint = "", act = action::NEW_PROJECT },
 	item { label = "New folder", hint = "", act = action::NEW_FOLDER },
 	item { label = "Refresh tree", hint = "", act = action::REFRESH },
+	item { label = "Build", hint = "Ctrl+Shift+B", act = action::BUILD_RUN },
 	item { label = "Terminal", hint = "Ctrl+`", act = action::TERMINAL },
 	item { label = "Open in external terminal", hint = "", act = action::EXTERNAL_TERMINAL },
 	item { label = "Quick open…", hint = "Ctrl+P", act = action::QUICK_OPEN },
@@ -209,6 +212,7 @@ type ui = struct {
 	// Graph mode is on (the toolbar button is lit).
 	graph_on: bool,
 	term_on: bool,
+	build_on: bool,
 	// Atlas of file/folder icons (null if assets/icons.bmp is missing).
 	icons: nullable *opaque,
 
@@ -315,6 +319,7 @@ fn ui_new() ui = {
 		icons = null,
 		graph_on = false,
 		term_on = false,
+		build_on = false,
 		tab_paths = [],
 		recent = [],
 		tab_mod = [],
@@ -1145,6 +1150,7 @@ fn draw_toolbar(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	let r = cv.w - 8.0f32 * s;
 	const toggles: [_](str, action, bool) = [
 		("Git", action::GIT_PANEL, u.sb_open && u.sb_mode == 1),
+		("Build", action::BUILD, u.build_on),
 		("Terminal", action::TERMINAL, u.term_on),
 		("Graph", action::GRAPH, u.graph_on),
 		("Find", action::FIND, u.find),
