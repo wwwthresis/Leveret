@@ -44,6 +44,7 @@ You can edit code right inside those cards, and the change lands in the real fil
   lists the matching lines, and a result opens at its line. Smart case, 500 results at most, files over 1 MB are skipped.
 - Split editor (`Ctrl+\`): two panes side by side, each with its own file, scroll and cursor; click a pane or press `F6`
 - Scrollbar and minimap: drag the thumb, or click or drag the minimap (git changes show along its edge); the wheel and jumps ease in and out. `minimap = off` hides the map
+- Build (`Ctrl+Shift+B`): runs the project's build in a panel above the terminal; compiler errors are underlined in the code, marked in the gutter and listed in the panel, click one to jump to it. `F8` / `Shift+F8` step through the problems. After every save a quiet check runs in the background (`hare build -t o` for Hare, `cargo check`, `go vet`)
   to move the focus, and the tabs change what the focused pane shows.
 - Themes: built-in ones and your own theme files, see [Themes](#themes).
 - Text zoom (`Ctrl` `+` / `-` / `0` or `Ctrl` + wheel), mouse selection with double and triple click.
@@ -167,6 +168,8 @@ theme = auto         # auto (Hearth in winter, else the system scheme), default,
 lsp = on             # language servers; lsp.<language> = command overrides one
 git = on             # git marks, peek and status; git.blame = off hides the blame text
 minimap = on         # code overview next to the scrollbar (panes under 560 px have none)
+build = ./build.sh    # command for Ctrl+Shift+B; found from the project when empty
+check = off          # background check after a save: off, or your own command
 ```
 
 The indent style of an opened file wins over `indent`; without a clear style, Hare, Go and C
