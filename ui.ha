@@ -101,6 +101,11 @@ type action = enum u8 {
 	SPLIT,
 	BUILD,
 	BUILD_RUN,
+	NOTICES,
+	NOTE_ROW,
+	NOTES_CLEAR,
+	CARD_OPEN,
+	CARD_CLOSE,
 };
 
 type hit = struct {
@@ -270,6 +275,11 @@ type ui = struct {
 
 	toast: str,
 	toast_t: f32,
+	notes: []note,
+	cards: []popup,
+	// entries at the top of the list that were new when the bell opened
+	note_fresh: size,
+	note_scroll: f32,
 
 	// Data for the status bar and current file highlight (filled in by main).
 	file_path: str,
@@ -356,6 +366,10 @@ fn ui_new() ui = {
 		about_k = 0.0,
 		toast = "",
 		toast_t = 0.0,
+		notes = [],
+		cards = [],
+		note_fresh = 0,
+		note_scroll = 0.0,
 		file_path = "",
 		lang_name = "Text",
 		modified = false,
@@ -406,6 +420,7 @@ fn ui_finish(u: *ui) void = {
 	if (len(u.toast) > 0) {
 		free(u.toast);
 	};
+	notes_finish(u);
 };
 
 // ---- state managed by main ----
@@ -667,11 +682,14 @@ fn ui_mouse_down(u: *ui, x: f32, y: f32) action = {
 	case action::DISMISS =>
 		u.menu = action::NONE;
 		return action::NONE;
-	case action::MENU_FILE, action::MENU_EDIT, action::MENU_PROJECT =>
+	case action::MENU_FILE, action::MENU_EDIT, action::MENU_PROJECT, action::NOTICES =>
 		if (u.menu == h.act) {
 			u.menu = action::NONE;
 		} else {
 			u.menu = h.act;
+			if (h.act == action::NOTICES) {
+				notes_open(u);
+			};
 		};
 		return action::NONE;
 	case action::TREE_ROW =>
@@ -682,7 +700,8 @@ fn ui_mouse_down(u: *ui, x: f32, y: f32) action = {
 		};
 		return action::TREE_ROW;
 	case action::TAB_SELECT, action::TAB_CLOSE, action::OPEN_RECENT,
-			action::GIT_ROW, action::GIT_STAGE_ONE, action::GIT_UNSTAGE_ONE, action::LIST_ROW =>
+			action::GIT_ROW, action::GIT_STAGE_ONE, action::GIT_UNSTAGE_ONE, action::LIST_ROW,
+			action::NOTE_ROW, action::CARD_OPEN, action::CARD_CLOSE =>
 		u.menu = action::NONE;
 		u.picked = h.arg;
 		return h.act;
@@ -695,6 +714,10 @@ fn ui_mouse_down(u: *ui, x: f32, y: f32) action = {
 };
 
 fn ui_wheel(u: *ui, dy: f32, lh: f32) bool = {
+	if (u.menu == action::NOTICES) {
+		u.note_scroll -= dy * 3.0f32 * lh;
+		return true;
+	};
 	if (!u.has_tree || u.sb_cur < 4.0f32 || u.mx > u.sb_cur) {
 		return false;
 	};
@@ -1015,6 +1038,8 @@ fn ui_layout(u: *ui, cw: f32, ch: f32, scale: f32, dt: f32) layout = {
 		};
 	};
 
+	cards_step(u, dt);
+
 	const top = (TOOLBAR_H + TAB_H) * scale;
 	const bottom = STATUS_H * scale;
 	u.ed_x = u.sb_cur;
@@ -1148,6 +1173,7 @@ fn draw_toolbar(u: *ui, cv: *canvas, th: *theme::theme) void = {
 
 	// Panels on the right, laid out right to left.
 	let r = cv.w - 8.0f32 * s;
+	r -= draw_bell(u, cv, th, r, by, bh);
 	const toggles: [_](str, action, bool) = [
 		("Git", action::GIT_PANEL, u.sb_open && u.sb_mode == 1),
 		("Build", action::BUILD, u.build_on),
@@ -1463,7 +1489,7 @@ fn draw_sidebar(u: *ui, cv: *canvas, th: *theme::theme) void = {
 def MENU_RECENT: size = 8;
 
 fn draw_menu(u: *ui, cv: *canvas, th: *theme::theme) void = {
-	if (u.menu == action::NONE) {
+	if (u.menu == action::NONE || u.menu == action::NOTICES) {
 		return;
 	};
 	const s = cv.scale;
@@ -2177,6 +2203,8 @@ fn ui_draw(
 	draw_status(u, cv, th);
 	draw_find(u, cv, th, idle_ms);
 	draw_menu(u, cv, th);
+	draw_notices(u, cv, th);
+	draw_cards(u, cv, th);
 	draw_toast(u, cv, th);
 	draw_prompt(u, cv, th, idle_ms);
 	draw_about(u, cv, th, mascot, aspect);
