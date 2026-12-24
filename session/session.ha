@@ -122,6 +122,18 @@ export fn news_seen() str = {
 
 export fn news_mark(version: str) void = write_state("news", version);
 
+// Ids of the announcements already shown, one per line.
+export fn feed_seen() str = {
+	match (read_state("feed")) {
+	case let src: str =>
+		return src;
+	case void =>
+		return strings::dup("")!;
+	};
+};
+
+export fn feed_save(log: str) void = write_state("feed", log);
+
 export fn recent_finish(list: *[]str) void = {
 	for (let i = 0z; i < len(list); i += 1) {
 		free(list[i]);

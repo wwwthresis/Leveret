@@ -28,6 +28,9 @@ export type config = struct {
 	git_blame: bool,
 	// Code minimap next to the scrollbar.
 	minimap: bool,
+	// Fetch announcements from news_url at start.
+	news: bool,
+	news_url: str,
 	// Commands for Ctrl+Shift+B and for the check after a save; empty means look at the project.
 	build: str,
 	check: str,
@@ -41,6 +44,8 @@ export type server = struct { lang: str, cmd: str };
 
 const SPACES: [_]str = ["", " ", "  ", "   ", "    ", "     ", "      ", "       ", "        "];
 
+def NEWS_URL: str = "https://raw.githubusercontent.com/wwwthresis/Leveret/main/news.json";
+
 export fn new() config = config {
 	font = "",
 	font_size = 0.0,
@@ -53,6 +58,8 @@ export fn new() config = config {
 	git = true,
 	git_blame = true,
 	minimap = true,
+	news = true,
+	news_url = strings::dup(NEWS_URL)!,
 	build = strings::dup("")!,
 	check = strings::dup("")!,
 	servers = [],
@@ -64,6 +71,7 @@ export fn finish(c: *config) void = {
 	free(c.theme);
 	free(c.build);
 	free(c.check);
+	free(c.news_url);
 	for (let sv .. c.servers) {
 		free(sv.lang);
 		free(sv.cmd);
@@ -281,6 +289,18 @@ fn set(c: *config, key: str, val: str) bool = {
 	case "check" =>
 		free(c.check);
 		c.check = strings::dup(val)!;
+	case "news" =>
+		switch (val) {
+		case "true", "yes", "on" =>
+			c.news = true;
+		case "false", "no", "off" =>
+			c.news = false;
+		case =>
+			return false;
+		};
+	case "news_url" =>
+		free(c.news_url);
+		c.news_url = strings::dup(val)!;
 	case "minimap" =>
 		switch (val) {
 		case "true", "yes", "on" =>
