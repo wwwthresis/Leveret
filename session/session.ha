@@ -134,6 +134,11 @@ export fn feed_seen() str = {
 
 export fn feed_save(log: str) void = write_state("feed", log);
 
+// The last file that was fetched, so pinned entries are there offline too.
+export fn feed_cache() (str | void) = read_state("feed.json");
+
+export fn feed_cache_save(src: str) void = write_state("feed.json", src);
+
 export fn recent_finish(list: *[]str) void = {
 	for (let i = 0z; i < len(list); i += 1) {
 		free(list[i]);

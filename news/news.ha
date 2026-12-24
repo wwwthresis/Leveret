@@ -10,6 +10,8 @@ export type item = struct {
 	// 0 info, 1 warning, 2 error
 	level: u8,
 	sticky: bool,
+	// stays in the bell list until it is removed from the file
+	pinned: bool,
 };
 
 export fn finish(items: []item) void = {
@@ -26,6 +28,13 @@ case let s: str =>
 	yield strings::dup(s)!;
 case void =>
 	yield strings::dup("")!;
+};
+
+fn flag(v: json::value, key: str) bool = match (json::get(v, key)) {
+case let b: bool =>
+	yield b;
+case =>
+	yield false;
 };
 
 // {"items": [{"id": "...", "title": "...", "body": "...", "level": 0, "sticky": true}]}
@@ -59,14 +68,10 @@ export fn parse(src: str) []item = {
 		case void =>
 			yield 0u8;
 		};
-		const sticky = match (json::get(v, "sticky")) {
-		case let b: bool =>
-			yield b;
-		case =>
-			yield false;
-		};
+		const sticky = flag(v, "sticky");
 		append(out, item {
 			id = id, title = title, body = text(v, "body"), level = level, sticky = sticky,
+			pinned = flag(v, "pinned"),
 		})!;
 	};
 	return out;
@@ -105,14 +110,14 @@ export fn remember(log: str, id: str) str = {
 
 @test fn parse_items() void = {
 	const items = parse(`{"items": [
-		{"id": "a", "title": "Hello", "body": "text", "level": 1, "sticky": true},
+		{"id": "a", "title": "Hello", "body": "text", "level": 1, "sticky": true, "pinned": true},
 		{"id": "", "title": "no id"},
 		{"id": "b", "title": "Bare"}
 	]}`);
 	defer finish(items);
 	assert(len(items) == 2);
-	assert(items[0].id == "a" && items[0].level == 1 && items[0].sticky);
-	assert(items[1].body == "" && items[1].level == 0 && !items[1].sticky);
+	assert(items[0].id == "a" && items[0].level == 1 && items[0].sticky && items[0].pinned);
+	assert(items[1].body == "" && items[1].level == 0 && !items[1].sticky && !items[1].pinned);
 };
 
 @test fn parse_survives_garbage() void = {

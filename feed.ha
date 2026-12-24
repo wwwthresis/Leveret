@@ -20,6 +20,7 @@ fn feed_start(a: *app, cfg: *config::config) void = {
 	};
 	free(a.feed_url);
 	a.feed_url = strings::dup(url)!;
+	feed_cached(a);
 	feed_launch(a);
 };
 
@@ -75,17 +76,47 @@ fn feed_show(a: *app) void = {
 	case =>
 		return;
 	};
+	if (feed_apply(a, src, true)) {
+		session::feed_cache_save(src);
+	};
+};
+
+// The cached file at start: pinned entries only, no cards.
+fn feed_cached(a: *app) void = {
+	match (session::feed_cache()) {
+	case let src: str =>
+		defer free(src);
+		feed_apply(a, src, false);
+	case void => void;
+	};
+};
+
+// False when the text held no entries at all (a broken file is not worth caching).
+fn feed_apply(a: *app, src: str, live: bool) bool = {
 	const items = news::parse(src);
 	defer news::finish(items);
+	if (len(items) == 0 && !strings::contains(src, "\"items\"")) {
+		return false;
+	};
+	// what was pinned is rebuilt from the file, so deleting an entry there unpins it
+	ui_unpin_all(&a.u);
 	let log = session::feed_seen();
 	defer free(log);
 	let shown = 0z;
 	for (let it .. items) {
-		if (news::seen(log, it.id)) {
+		const fresh = live && !news::seen(log, it.id);
+		if (it.pinned) {
+			ui_pin(&a.u, it.level, "news", it.title, it.body, !fresh);
+		};
+		if (!fresh) {
 			continue;
 		};
 		if (shown < 3) {
-			ui_notify(&a.u, it.level, "news", it.title, it.body, action::NONE, true, it.sticky);
+			if (it.pinned) {
+				popup_add(&a.u, it.level, it.title, it.body, action::NONE, it.sticky);
+			} else {
+				ui_notify(&a.u, it.level, "news", it.title, it.body, action::NONE, true, it.sticky);
+			};
 			shown += 1;
 		};
 		const next = news::remember(log, it.id);
@@ -95,4 +126,5 @@ fn feed_show(a: *app) void = {
 	if (shown > 0) {
 		session::feed_save(log);
 	};
+	return true;
 };
