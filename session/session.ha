@@ -109,6 +109,19 @@ export fn recent_load() []str = {
 	return list;
 };
 
+// The version whose news the user has been shown ("" before the first run).
+export fn news_seen() str = {
+	match (read_state("news")) {
+	case let src: str =>
+		defer free(src);
+		return strings::dup(strings::trim(src))!;
+	case void =>
+		return strings::dup("")!;
+	};
+};
+
+export fn news_mark(version: str) void = write_state("news", version);
+
 export fn recent_finish(list: *[]str) void = {
 	for (let i = 0z; i < len(list); i += 1) {
 		free(list[i]);
