@@ -191,6 +191,8 @@ type app = struct {
 	term: tpanel,
 	bp: bpanel,
 	feed: builder::run,
+	feed_url: str,
+	feed_next: u64,
 	l: lstate,
 	g: gstate,
 	// editor area height and bottom edge of the last frame, for dragging the panel's top edge
@@ -2085,6 +2087,8 @@ export fn main() void = {
 		term = tpanel_new(),
 		bp = bpanel_new(),
 		feed = feed_idle(),
+		feed_url = "",
+		feed_next = 0,
 		l = lsp_new(),
 		g = git_new(),
 		term_area_h = 1.0,
@@ -2511,6 +2515,10 @@ export fn main() void = {
 				p.wake_ms = lim;
 			};
 		};
+		const fw = feed_wake(&a);
+		if (fw > 0 && !p.animating && (p.wake_ms == 0 || p.wake_ms > fw)) {
+			p.wake_ms = fw;
+		};
 		if (tpanel_poll(&a.term)) {
 			p.animating = true;
 		};
@@ -2553,6 +2561,7 @@ export fn main() void = {
 	tpanel_finish(&a.term);
 	bpanel_finish(&a.bp);
 	builder::finish(&a.feed);
+	free(a.feed_url);
 	lsp_finish(&a.l);
 	git_finish(&a);
 	edit_close(&a, true);
