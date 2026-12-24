@@ -20,6 +20,10 @@ type note = struct {
 	body: str,
 	at: u64,
 	seen: bool,
+	// new when the bell was opened
+	fresh: bool,
+	// stays through Clear; always above the rest
+	pinned: bool,
 	go: action,
 };
 
@@ -74,17 +78,44 @@ fn notes_unread(u: *ui) size = {
 
 // Adds to the log (newest first). With pop set it also slides in as a card; sticky cards stay
 // until closed.
+fn notes_pinned(u: *ui) size = {
+	let n = 0z;
+	for (let x .. u.notes) {
+		if (x.pinned) {
+			n += 1;
+		};
+	};
+	return n;
+};
+
+// A pinned entry sits above everything else and survives Clear.
+fn ui_pin(u: *ui, level: u8, src: str, title: str, body: str, seen: bool) void = {
+	insert(u.notes[notes_pinned(u)], note {
+		level = level, src = src, title = strings::dup(title)!, body = strings::dup(body)!,
+		at = sdl_get_ticks(), seen = seen, fresh = false, pinned = true, go = action::NONE,
+	})!;
+};
+
+fn ui_unpin_all(u: *ui) void = {
+	let i = 0z;
+	for (i < len(u.notes)) {
+		if (u.notes[i].pinned) {
+			note_free(&u.notes[i]);
+			delete(u.notes[i]);
+		} else {
+			i += 1;
+		};
+	};
+};
+
 fn ui_notify(u: *ui, level: u8, src: str, title: str, body: str, go: action, pop: bool, sticky: bool) void = {
 	// the bell is open: the entry is seen right away
 	const open = u.menu == action::NOTICES;
-	insert(u.notes[0], note {
+	insert(u.notes[notes_pinned(u)], note {
 		level = level, src = src, title = strings::dup(title)!, body = strings::dup(body)!,
-		at = sdl_get_ticks(), seen = open, go = go,
+		at = sdl_get_ticks(), seen = open, fresh = open, pinned = false, go = go,
 	})!;
-	if (open) {
-		u.note_fresh += 1;
-	};
-	for (len(u.notes) > NOTE_MAX) {
+	for (len(u.notes) > NOTE_MAX && !u.notes[len(u.notes) - 1].pinned) {
 		note_free(&u.notes[len(u.notes) - 1]);
 		delete(u.notes[len(u.notes) - 1]);
 	};
@@ -106,18 +137,22 @@ fn popup_add(u: *ui, level: u8, title: str, body: str, go: action, sticky: bool)
 };
 
 fn ui_notes_clear(u: *ui) void = {
-	for (let i = 0z; i < len(u.notes); i += 1) {
+	let i = 0z;
+	for (i < len(u.notes)) {
+		if (u.notes[i].pinned) {
+			i += 1;
+			continue;
+		};
 		note_free(&u.notes[i]);
+		delete(u.notes[i]);
 	};
-	delete(u.notes[..]);
-	u.note_fresh = 0;
 	u.note_scroll = 0.0f32;
 };
 
 // Called when the bell opens: everything counts as seen, the new ones stay marked until it closes.
 fn notes_open(u: *ui) void = {
-	u.note_fresh = notes_unread(u);
 	for (let i = 0z; i < len(u.notes); i += 1) {
+		u.notes[i].fresh = !u.notes[i].seen;
 		u.notes[i].seen = true;
 	};
 	u.note_scroll = 0.0f32;
@@ -360,11 +395,11 @@ fn draw_notices(u: *ui, cv: *canvas, th: *theme::theme) void = {
 		};
 		fill(ren, x, y + 4.0f32 * s, 3.0f32 * s, row_h - 8.0f32 * s, level_color(n.level), 1.0f32);
 		const tx = x + 16.0f32 * s;
-		const age = age_text(sdl_get_ticks() - n.at);
+		const age = if (n.pinned) strings::dup("pinned")! else age_text(sdl_get_ticks() - n.at);
 		defer free(age);
 		const aw = text_w(u, cv, age);
 		draw_text(u, cv, age, x + w - aw - 14.0f32 * s, y + 6.0f32 * s, dim, 0.8f32);
-		if (i < u.note_fresh) {
+		if (n.fresh) {
 			fill(ren, x + w - aw - 26.0f32 * s, y + 6.0f32 * s + cv.lh / 2.0f32 - 3.0f32 * s, 6.0f32 * s, 6.0f32 * s, th.accent, 1.0f32);
 		};
 		draw_text(u, cv, n.title, tx, y + 6.0f32 * s, th.fg, 1.0f32);
@@ -461,9 +496,6 @@ fn news_check(a: *app) void = {
 	const title = fmt::asprintf("What's new in {}", VERSION)!;
 	defer free(title);
 	ui_notify(&a.u, 0, "news", title, NEWS, action::NONE, false, false);
-	ui_notify(&a.u, 0, "news", "From the developer", NOTE, action::NONE, true, true);
 };
 
 def NEWS: str = "- smooth scroll, scrollbar, minimap\n- build panel: Ctrl+Shift+B, F8\n- this bell: saves, git, builds\n- faster graph, editor fixes";
-
-def NOTE: str = "Sorry there hasn't been an update for so long. I was in a psychiatric hospital, and I wasn't doing well.\n\nI'm not sure who I'm writing this to. Maybe to myself, the only person who opens Leveret now and then, or to someone in the future who decides to try my \"masterpiece\". I tried to work on it as often as I could, but so far Leveret has gone unnoticed.";

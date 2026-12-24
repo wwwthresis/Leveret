@@ -277,8 +277,6 @@ type ui = struct {
 	toast_t: f32,
 	notes: []note,
 	cards: []popup,
-	// entries at the top of the list that were new when the bell opened
-	note_fresh: size,
 	note_scroll: f32,
 
 	// Data for the status bar and current file highlight (filled in by main).
@@ -368,7 +366,6 @@ fn ui_new() ui = {
 		toast_t = 0.0,
 		notes = [],
 		cards = [],
-		note_fresh = 0,
 		note_scroll = 0.0,
 		file_path = "",
 		lang_name = "Text",
