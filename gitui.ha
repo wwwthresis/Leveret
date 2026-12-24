@@ -762,6 +762,7 @@ fn git_commit(a: *app) void = {
 	match (git::commit_staged(r, msg)) {
 	case let e: str =>
 		git_set_err(a, e);
+		notice(a, 2, "git", "Commit failed", e, action::GIT_PANEL, true);
 		const text = strings::fromutf8_unsafe(a.u.git_err);
 		if (strings::contains(text, "passphrase") || strings::contains(text, "askpass")
 				|| strings::contains(text, "Load key")) {
@@ -777,6 +778,7 @@ fn git_commit(a: *app) void = {
 		delete(a.u.git_err[..]);
 		a.u.cmsg_focus = false;
 		say(a, "Committed");
+		notice(a, 0, "git", "Committed", msg, action::NONE, false);
 	};
 	git_poke(a);
 };

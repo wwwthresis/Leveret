@@ -88,9 +88,12 @@ fn ui_notify(u: *ui, level: u8, src: str, title: str, body: str, go: action, pop
 		note_free(&u.notes[len(u.notes) - 1]);
 		delete(u.notes[len(u.notes) - 1]);
 	};
-	if (!pop) {
-		return;
+	if (pop) {
+		popup_add(u, level, title, body, go, sticky);
 	};
+};
+
+fn popup_add(u: *ui, level: u8, title: str, body: str, go: action, sticky: bool) void = {
 	if (len(u.cards) >= CARD_MAX) {
 		popup_free(&u.cards[0]);
 		delete(u.cards[0]);
@@ -394,11 +397,13 @@ fn draw_cards(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	const ren = cv.ren;
 	const w = if (CARD_W * s > cv.w - 24.0f32 * s) cv.w - 24.0f32 * s else CARD_W * s;
 	let bottom = cv.h - STATUS_H * s - 14.0f32 * s;
+	// a pinned card may grow up to the top of the window
+	const room = (((bottom - TOOLBAR_H * s - 40.0f32 * s) / cv.lh): size) - 2;
 	for (let i = len(u.cards); i > 0; i -= 1) {
 		const c = &u.cards[i - 1];
 		let lines: []str = [];
 		defer free(lines);
-		const whole = wrap_text(u, cv, c.body, w - 40.0f32 * s, 9, &lines);
+		const whole = wrap_text(u, cv, c.body, w - 40.0f32 * s, if (c.left < 0.0f32) room else 5, &lines);
 		const h = cv.lh * ((1 + len(lines)): f32) + 22.0f32 * s;
 		const slide = (1.0f32 - anim::smooth(c.k)) * (w + 24.0f32 * s);
 		const x = cv.w - w - 14.0f32 * s + slide;
@@ -455,7 +460,10 @@ fn news_check(a: *app) void = {
 	session::news_mark(VERSION);
 	const title = fmt::asprintf("What's new in {}", VERSION)!;
 	defer free(title);
-	ui_notify(&a.u, 0, "news", title, NEWS, action::NONE, true, true);
+	ui_notify(&a.u, 0, "news", title, NEWS, action::NONE, false, false);
+	ui_notify(&a.u, 0, "news", "From the developer", NOTE, action::NONE, true, true);
 };
 
 def NEWS: str = "- smooth scroll, scrollbar, minimap\n- build panel: Ctrl+Shift+B, F8\n- this bell: saves, git, builds\n- faster graph, editor fixes";
+
+def NOTE: str = "Sorry there hasn't been an update for so long. I was in a psychiatric hospital, and I wasn't doing well.\n\nI'm not sure who I'm writing this to. Maybe to myself, the only person who opens Leveret now and then, or to someone in the future who decides to try my \"masterpiece\". I tried to work on it as often as I could, but so far Leveret has gone unnoticed.";

@@ -813,6 +813,7 @@ fn do_save(a: *app) void = {
 	if (d.disk.known && now.known && !same_stamp(now, d.disk) && !d.overwrite_armed) {
 		d.overwrite_armed = true;
 		say(a, "The file changed on disk: save again to overwrite it");
+		notice(a, 1, "files", "File changed on disk", paths::basename(d.path), action::NONE, false);
 		return;
 	};
 	if (save(&d.ed, d.path)) {
@@ -824,8 +825,10 @@ fn do_save(a: *app) void = {
 		build_saved(a, d.path);
 		git_poke(a);
 		say(a, "Saved");
+		notice(a, 0, "files", "Saved", paths::basename(d.path), action::NONE, false);
 	} else {
 		say(a, "Could not save the file");
+		notice(a, 2, "files", "Could not save the file", d.path, action::NONE, true);
 	};
 };
 
@@ -883,6 +886,7 @@ fn recover_backup(a: *app, i: size) void = {
 	editor::replace_text(&d.ed, 0, d.ed.buf.length, data);
 	editor::set_cursor(&d.ed, 0, false);
 	say(a, "Recovered unsaved changes from the last session");
+	notice(a, 1, "files", "Recovered unsaved changes", paths::basename(d.path), action::NONE, true);
 };
 
 // Re-reads document i from disk. The old text stays one undo away.
@@ -1377,6 +1381,29 @@ fn run_action(a: *app, act: action) void = {
 		bpanel_toggle(a);
 	case action::BUILD_RUN =>
 		build_run(a);
+	case action::NOTES_CLEAR =>
+		ui_notes_clear(&a.u);
+	case action::NOTE_ROW =>
+		const i = a.u.picked;
+		if (i < len(a.u.notes)) {
+			const n = &a.u.notes[i];
+			a.u.menu = action::NONE;
+			if (n.go == action::NONE) {
+				// nothing to open: show the whole text again
+				popup_add(&a.u, n.level, n.title, n.body, action::NONE, true);
+			} else {
+				note_go(a, n.go);
+			};
+		};
+	case action::CARD_OPEN =>
+		const i = a.u.picked;
+		if (i < len(a.u.cards)) {
+			const go = a.u.cards[i].go;
+			popup_close(&a.u, i);
+			note_go(a, go);
+		};
+	case action::CARD_CLOSE =>
+		popup_close(&a.u, a.u.picked);
 	case action::EXTERNAL_TERMINAL =>
 		external_terminal(a);
 	case action::FOCUS_FIND =>
@@ -2112,6 +2139,7 @@ export fn main() void = {
 	if (len(arg) == 0 && cfg.restore_session) {
 		restore_session(&a);
 	};
+	news_check(&a);
 	{
 		const empty = len(a.docs) == 1 && len(a.docs[0].path) == 0 && a.docs[0].ed.buf.length == 0;
 		const name = mood::user_name();

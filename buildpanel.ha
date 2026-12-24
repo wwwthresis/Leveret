@@ -248,6 +248,15 @@ fn tally(b: *bpanel) void = {
 };
 
 // Once per frame. True while something is running and the loop should keep looking.
+fn first_error(b: *bpanel) str = {
+	for (let d .. b.diags) {
+		if (d.sev == 1) {
+			return d.msg;
+		};
+	};
+	return "";
+};
+
 fn build_tick(a: *app) bool = {
 	const b = &a.bp;
 	const d = cur(a);
@@ -267,13 +276,19 @@ fn build_tick(a: *app) bool = {
 			free(b.mark_path);
 			b.mark_path = strings::dup("")!;
 			a.l.marks_dirty = true;
+			if (b.quiet && b.errors > 0) {
+				notice(a, 2, "build", "Check found problems", first_error(b), action::BUILD, false);
+			};
 			if (!b.quiet) {
 				if (b.errors > 0) {
 					say(a, "Build failed");
+					notice(a, 2, "build", "Build failed", first_error(b), action::BUILD, true);
 				} else if (b.run.code != 0) {
 					say(a, "Build failed, see the output");
+					notice(a, 2, "build", "Build failed", "See the build panel for the output", action::BUILD, true);
 				} else {
 					say(a, "Build finished");
+					notice(a, 0, "build", "Build finished", "", action::BUILD, true);
 				};
 				// the first problem is what one wants to see, not the end of the log
 				for (let i = 0z; i < len(b.rows); i += 1) {
