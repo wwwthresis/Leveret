@@ -11,10 +11,6 @@
 [![SDL3](https://img.shields.io/badge/UI-SDL3-6cc4a1?style=flat-square)](https://libsdl.org)
 [![Platform: Linux](https://img.shields.io/badge/platform-Linux-e0b36a?style=flat-square)](#supported-platforms)
 
-<br>
-
-<img src="docs/screenshots/editor.jpg" alt="Leveret editing a Hare file" width="900">
-
 </div>
 
 ---
@@ -97,11 +93,7 @@ Folders and files are a poor map of how code really fits together.
 - **Notifications.** A bell with a log of saves, commits and builds, and an optional news feed.
 - **Themes.** Built-in themes and your own theme files, including an old-desktop `retro` look.
 
-<div align="center">
-<img src="docs/screenshots/graph-overview.jpg" alt="Project overview: folders, files and arrows between them" width="820">
-</div>
-
-The full list, with screenshots, is in [`docs/features.md`](docs/features.md).
+Screenshots and the full list are in [`docs/features.md`](docs/features.md).
 
 ## More info
 
