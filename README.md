@@ -45,6 +45,7 @@ You can edit code right inside those cards, and the change lands in the real fil
 - Split editor (`Ctrl+\`): two panes side by side, each with its own file, scroll and cursor; click a pane or press `F6`
 - Scrollbar and minimap: drag the thumb, or click or drag the minimap (git changes show along its edge); the wheel and jumps ease in and out. `minimap = off` hides the map
 - Build (`Ctrl+Shift+B`): runs the project's build in a panel above the terminal; compiler errors are underlined in the code, marked in the gutter and listed in the panel, click one to jump to it. `F8` / `Shift+F8` step through the problems. After every save a quiet check runs in the background (`hare build -t o` for Hare, `cargo check`, `go vet`)
+- Notifications: the bell at the top right keeps a log of saves, git commits and builds; errors also slide in as a card in the corner. After an update a "what's new" card shows once
   to move the focus, and the tabs change what the focused pane shows.
 - Themes: built-in ones and your own theme files, see [Themes](#themes).
 - Text zoom (`Ctrl` `+` / `-` / `0` or `Ctrl` + wheel), mouse selection with double and triple click.

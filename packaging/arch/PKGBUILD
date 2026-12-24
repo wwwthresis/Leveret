@@ -1,6 +1,6 @@
 # Maintainer: wwwthresis
 pkgname=leveret
-pkgver=1.5
+pkgver=1.6
 pkgrel=1
 pkgdesc='A cozy code editor with a live code graph, written in Hare'
 arch=(x86_64 aarch64)
