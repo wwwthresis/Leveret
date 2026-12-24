@@ -1,3 +1,4 @@
+use builder;
 use buffer;
 use config;
 use editor;
@@ -189,6 +190,7 @@ type app = struct {
 	greet: greet,
 	term: tpanel,
 	bp: bpanel,
+	feed: builder::run,
 	l: lstate,
 	g: gstate,
 	// editor area height and bottom edge of the last frame, for dragging the panel's top edge
@@ -2082,6 +2084,7 @@ export fn main() void = {
 		recent = session::recent_load(),
 		term = tpanel_new(),
 		bp = bpanel_new(),
+		feed = feed_idle(),
 		l = lsp_new(),
 		g = git_new(),
 		term_area_h = 1.0,
@@ -2111,6 +2114,7 @@ export fn main() void = {
 	};
 	lsp_configure(&a.l, &cfg);
 	bpanel_configure(&a.bp, &cfg);
+	feed_start(&a, &cfg);
 	git_configure(&a, cfg.git, cfg.git_blame);
 	a.v.bars = true;
 	a.v2.bars = true;
@@ -2416,7 +2420,7 @@ export fn main() void = {
 		a.u.tab_active = a.active;
 		a.u.line = buffer::line_of(&cur(&a).ed.buf, cur(&a).ed.cur) + 1;
 		a.u.col = column_of(&cur(&a).ed);
-		const lsp_wait = lsp_tick(&a) || build_tick(&a);
+		const lsp_wait = lsp_tick(&a) || build_tick(&a) || feed_tick(&a);
 		const git_wait = git_tick(&a);
 
 		sdl_get_current_render_output_size(ren, &cw, &ch);
@@ -2548,6 +2552,7 @@ export fn main() void = {
 	greet_finish(&a.greet);
 	tpanel_finish(&a.term);
 	bpanel_finish(&a.bp);
+	builder::finish(&a.feed);
 	lsp_finish(&a.l);
 	git_finish(&a);
 	edit_close(&a, true);
