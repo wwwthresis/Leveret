@@ -1,20 +1,12 @@
-{"items": [
+{
+ "items": [
   {
-    "id": "2026-12-24-news-feed",
-    "title": "News in Leveret",
-    "body": "Leveret checks a small news file on GitHub at start and every 30 minutes, and shows new entries here. Nothing is sent except the request itself. To turn it off, put news = off in your config.",
-    "level": 0
-  },
-  {
-    "id": "2026-12-24-feedback",
-    "title": "Bugs and ideas",
-    "body": "Found a bug or want a feature? Open an issue at github.com/wwwthresis/Leveret/issues. A short note is enough.",
-    "level": 0
-  },
-  {
-    "id": "2026-12-24-next",
-    "title": "What's next",
-    "body": "Working on LSP rename and references, and git push / pull from the git tab.",
-    "level": 0
+   "id": "2026-12-24-from-the-developer",
+   "title": "From the developer",
+   "body": "Sorry there hasn't been an update for so long. I was in a psychiatric hospital, and I wasn't doing well.\n\nI'm not sure who I'm writing this to. Maybe to myself, the only person who opens Leveret now and then, or to someone in the future who decides to try my \"masterpiece\". I tried to work on it as often as I could, but so far Leveret has gone unnoticed.",
+   "level": 0,
+   "sticky": true,
+   "pinned": true
   }
-]}
+ ]
+}

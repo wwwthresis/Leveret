@@ -323,4 +323,4 @@ The greeting uses Playfair Display Italic under the SIL Open Font License (`asse
 ]}
 ```
 
-`id` must be unique and is how Leveret remembers an entry was shown. `level` is 0 info, 1 warning, 2 error; `sticky` keeps the card until it is closed. At most three new entries appear per start.
+`id` must be unique and is how Leveret remembers an entry was shown. `level` is 0 info, 1 warning, 2 error; `sticky` keeps the card until it is closed. `"pinned": true` keeps the entry at the top of the bell list: it survives Clear and restarts (the last file is cached) until you delete it from `news.json`. At most three new entries appear per start.
