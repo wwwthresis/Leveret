@@ -94,6 +94,7 @@ type action = enum u8 {
 	GIT_STAGE_ALL,
 	GIT_UNSTAGE_ALL,
 	THEME,
+	TRUST,
 	QUICK_OPEN,
 	LIST_ROW,
 	SEARCH,

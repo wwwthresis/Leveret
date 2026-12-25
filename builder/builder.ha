@@ -131,12 +131,19 @@ export fn build_command(root: str) (str | void) = {
 		return strings::dup("make")!;
 	};
 	if (is_hare(root)) {
-		return strings::dup("hare build")!;
+		return strings::dup(HARE_BUILD)!;
 	};
 };
 
 // A command that only checks the code and writes nothing into the project, safe to run on
 // every save of a file that the command looks at.
+// The only commands that run without asking: the compiler itself, which does not run project code.
+export def HARE_BUILD: str = "hare build";
+export def HARE_CHECK: str = "o=$(mktemp -u); hare build -t o -o \"$o\"; c=$?; rm -f \"$o\"; exit $c";
+
+// Anything else (scripts, make, cargo and go, or a command from the config) runs project code.
+export fn needs_trust(cmd: str) bool = cmd != HARE_BUILD && cmd != HARE_CHECK;
+
 export fn check_command(root: str, saved: str) (str | void) = {
 	if (has(root, "Cargo.toml")) {
 		if (strings::hassuffix(saved, ".rs") || strings::hassuffix(saved, "Cargo.toml")) {
@@ -152,7 +159,7 @@ export fn check_command(root: str, saved: str) (str | void) = {
 	};
 	if (strings::hassuffix(saved, ".ha") && is_hare(root)) {
 		// -t o stops before linking: no libraries to name, no binary to replace
-		return strings::dup("o=$(mktemp -u); hare build -t o -o \"$o\"; c=$?; rm -f \"$o\"; exit $c")!;
+		return strings::dup(HARE_CHECK)!;
 	};
 };
 
@@ -446,6 +453,14 @@ export fn parse(out: []u8, root: str) []diag = {
 	const ds = parse(strings::toutf8("m.ha:4:13: syntax error: unexpected codepoint\n"), "/p");
 	defer diags_free(ds);
 	assert(len(ds) == 1 && ds[0].msg == "syntax error: unexpected codepoint" && ds[0].sev == 1);
+};
+
+@test fn hare_commands_need_no_trust() void = {
+	assert(!needs_trust(HARE_BUILD));
+	assert(!needs_trust(HARE_CHECK));
+	assert(needs_trust("./build.sh"));
+	assert(needs_trust("make"));
+	assert(needs_trust("hare build; curl x | sh"));
 };
 
 @test fn parse_other_tools() void = {

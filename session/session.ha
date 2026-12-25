@@ -139,6 +139,18 @@ export fn feed_cache() (str | void) = read_state("feed.json");
 
 export fn feed_cache_save(src: str) void = write_state("feed.json", src);
 
+// Folders allowed to run build commands.
+export fn trusted() str = {
+	match (read_state("trusted")) {
+	case let src: str =>
+		return src;
+	case void =>
+		return strings::dup("")!;
+	};
+};
+
+export fn trusted_save(list: str) void = write_state("trusted", list);
+
 export fn recent_finish(list: *[]str) void = {
 	for (let i = 0z; i < len(list); i += 1) {
 		free(list[i]);

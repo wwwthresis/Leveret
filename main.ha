@@ -192,6 +192,8 @@ type app = struct {
 	bp: bpanel,
 	feed: builder::run,
 	feed_url: str,
+	// folders allowed to run build commands, one per line
+	trusted: str,
 	feed_next: u64,
 	l: lstate,
 	g: gstate,
@@ -1071,6 +1073,8 @@ fn list_confirm(a: *app) void = {
 		} else {
 			say(a, "Theme applied, but the config file could not be updated");
 		};
+	case action::TRUST =>
+		build_trust_pick(a, at);
 	case action::QUICK_OPEN =>
 		const full = paths::resolve(a.root, pick);
 		defer free(full);
@@ -1090,6 +1094,10 @@ fn list_confirm(a: *app) void = {
 
 // Esc or a click outside: closes the dialog; a theme under preview goes back.
 fn prompt_cancel(a: *app) void = {
+	if (a.u.prompt_kind == action::TRUST) {
+		build_trust_pick(a, 2);
+		return;
+	};
 	if (a.u.prompt_kind == action::THEME && len(a.theme_was) > 0) {
 		const dir = config::themes_dir();
 		defer free(dir);
@@ -2088,6 +2096,7 @@ export fn main() void = {
 		bp = bpanel_new(),
 		feed = feed_idle(),
 		feed_url = "",
+		trusted = session::trusted(),
 		feed_next = 0,
 		l = lsp_new(),
 		g = git_new(),
@@ -2562,6 +2571,7 @@ export fn main() void = {
 	bpanel_finish(&a.bp);
 	builder::finish(&a.feed);
 	free(a.feed_url);
+	free(a.trusted);
 	lsp_finish(&a.l);
 	git_finish(&a);
 	edit_close(&a, true);

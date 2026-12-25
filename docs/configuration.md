@@ -32,6 +32,16 @@ default to tabs. Environment variables override the file:
 Open tabs, the project and the recent list are kept in `~/.local/state/leveret`. Unsaved edits are
 backed up there while you work and offered back after a crash.
 
+## Trusted folders
+
+A build script, `make`, `cargo` or `go` runs code that came with the project, so Leveret asks before it
+starts one: **Trust this folder and run**, **Run once** or **Don't run**. Only its own `hare build`
+runs without a question. The background check after a save never asks: in a folder you have not trusted
+it is skipped, and the bell says so once.
+
+Trusted folders are listed one per line in `~/.local/state/leveret/trusted`. Delete a line to take the
+trust back.
+
 ## Themes
 
 Pick one from **Project → Choose theme…** (it previews as you move, and the choice is written to

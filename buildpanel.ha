@@ -9,6 +9,8 @@ use editor;
 use fmt;
 use strings;
 use theme;
+use trust;
+use session;
 
 def BP_HEAD: f32 = 26.0f32;
 def BP_PAD: f32 = 10.0f32;
@@ -61,6 +63,11 @@ type bpanel = struct {
 	btn_w: [3]f32,
 	build_cmd: str,
 	check_cmd: str,
+	// a command waiting for the answer to "trust this folder?", and the dialog title made from it
+	pending: str,
+	ask: str,
+	// the skipped-check notice was shown
+	warned: bool,
 };
 
 fn bpanel_new() bpanel = bpanel {
@@ -71,7 +78,7 @@ fn bpanel_new() bpanel = bpanel {
 	started = 0, took = 0, hover = -1, next = 0, mark_path = "", mark_serial = 0,
 	resizing = false, x = 0.0, y = 0.0, w = 0.0, h = 0.0, area_h = 1.0,
 	btn_x = [0.0...], btn_w = [0.0...],
-	build_cmd = "", check_cmd = "",
+	build_cmd = "", check_cmd = "", pending = "", ask = "", warned = false,
 };
 
 fn bpanel_configure(b: *bpanel, cfg: *config::config) void = {
@@ -91,6 +98,8 @@ fn bpanel_finish(b: *bpanel) void = {
 	free(b.mark_path);
 	free(b.build_cmd);
 	free(b.check_cmd);
+	free(b.pending);
+	free(b.ask);
 };
 
 fn rows_clear(b: *bpanel) void = {
@@ -116,7 +125,8 @@ fn root_of(a: *app) str = {
 	const p = cur(a).path;
 	match (strings::rindex(p, '/')) {
 	case let i: size =>
-		return strings::sub(p, 0, i);
+		// rindex counts bytes, so cut bytes
+		return strings::fromutf8_unsafe(strings::toutf8(p)[..i]);
 	case =>
 		return "";
 	};
@@ -167,8 +177,52 @@ fn build_run(a: *app) void = {
 		say(a, "No build command found; set `build` in the config");
 		return;
 	};
+	if (builder::needs_trust(cmd) && !is_trusted(a)) {
+		build_ask(a, cmd);
+		return;
+	};
 	build_begin(a, cmd, false);
 	b.open = true;
+};
+
+fn is_trusted(a: *app) bool = trust::has(a.trusted, root_of(a));
+
+// Build scripts, make, cargo and friends run code that came with the folder.
+fn build_ask(a: *app, cmd: str) void = {
+	const b = &a.bp;
+	free(b.pending);
+	free(b.ask);
+	b.pending = strings::dup(cmd)!;
+	b.ask = fmt::asprintf("Run `{}` from this folder?", cmd)!;
+	// the dialog owns the list and frees it
+	let items: []str = [];
+	append(items, strings::dup("Trust this folder and run")!)!;
+	append(items, strings::dup("Run once")!)!;
+	append(items, strings::dup("Don't run")!)!;
+	ui_open_list(&a.u, action::TRUST, b.ask,
+		"Builds can run any code in the project. Trust only folders you know.", items);
+};
+
+// The answer to the question above: 0 trust and run, 1 run once, anything else drops it.
+fn build_trust_pick(a: *app, at: size) void = {
+	const b = &a.bp;
+	ui_close_prompt(&a.u);
+	if (len(b.pending) == 0) {
+		return;
+	};
+	const cmd = b.pending;
+	b.pending = "";
+	defer free(cmd);
+	if (at == 0) {
+		const next = trust::add(a.trusted, root_of(a));
+		free(a.trusted);
+		a.trusted = next;
+		session::trusted_save(a.trusted);
+	};
+	if (at <= 1) {
+		build_begin(a, cmd, false);
+		b.open = true;
+	};
 };
 
 // After a save: a quiet check of the code, if the project has one for this file.
@@ -192,6 +246,13 @@ fn build_saved(a: *app, path: str) void = {
 		return;
 	};
 	defer free(cmd);
+	if (builder::needs_trust(cmd) && !is_trusted(a)) {
+		if (!b.warned) {
+			b.warned = true;
+			notice(a, 1, "build", "Check skipped", "This folder is not trusted yet. Run a build (Ctrl+Shift+B) to decide.", action::BUILD, false);
+		};
+		return;
+	};
 	build_begin(a, cmd, true);
 };
 
