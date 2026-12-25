@@ -220,7 +220,9 @@ fn write_state(name: str, text: str) void = {
 	defer free(path);
 	const tmp = strings::concat(path, ".tmp")!;
 	defer free(tmp);
-	const f = match (os::create(tmp, 0o644: fs::mode)) {
+	// a leftover (or a planted link) under the same name is removed, never written through
+	os::remove(tmp): void;
+	const f = match (os::create(tmp, 0o644: fs::mode, fs::flag::WRONLY | fs::flag::EXCL)) {
 	case let f: io::file =>
 		yield f;
 	case fs::error =>
