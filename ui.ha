@@ -95,6 +95,8 @@ type action = enum u8 {
 	GIT_UNSTAGE_ALL,
 	THEME,
 	TRUST,
+	MENU_TREE,
+	DELETE,
 	QUICK_OPEN,
 	LIST_ROW,
 	SEARCH,
@@ -139,7 +141,15 @@ const file_items: [_]item = [
 	item { label = "Save as…", hint = "Ctrl+Shift+S", act = action::SAVE_AS },
 	item { label = "Reload from disk", hint = "Ctrl+Shift+R", act = action::RELOAD },
 	item { label = "Rename", hint = "F2", act = action::RENAME },
+	item { label = "Delete file", hint = "", act = action::DELETE },
 	item { label = "Close tab", hint = "Ctrl+W", act = action::TAB_CLOSE_ACTIVE },
+];
+
+const tree_items: [_]item = [
+	item { label = "New file", hint = "", act = action::NEW_FILE },
+	item { label = "New folder", hint = "", act = action::NEW_FOLDER },
+	item { label = "Rename", hint = "F2", act = action::RENAME },
+	item { label = "Delete", hint = "", act = action::DELETE },
 ];
 
 const edit_items: [_]item = [
@@ -232,6 +242,9 @@ type ui = struct {
 	// Dropdown menu: NONE, MENU_FILE or MENU_PROJECT.
 	menu: action,
 	menu_x: [3]f32,
+	// Where the right-click menu of the tree was opened.
+	menu_tx: f32,
+	menu_ty: f32,
 
 	// Input dialog.
 	prompt: bool,
@@ -335,6 +348,8 @@ fn ui_new() ui = {
 		tab_active = 0,
 		menu = action::NONE,
 		menu_x = [0.0, 0.0, 0.0],
+		menu_tx = 0.0,
+		menu_ty = 0.0,
 		prompt = false,
 		prompt_kind = action::NONE,
 		prompt_title = "",
@@ -657,6 +672,28 @@ fn ui_mouse_up(u: *ui) void = {
 };
 
 // Mouse button press.
+// A right click: on a tree row it opens the row's menu. False when it hit something else.
+fn ui_context(u: *ui, x: f32, y: f32) bool = {
+	u.mx = x;
+	u.my = y;
+	const idx = match (hit_at(u, x, y)) {
+	case let i: size =>
+		yield i;
+	case void =>
+		return false;
+	};
+	const h = u.hits[idx];
+	if (h.act != action::TREE_ROW || h.arg >= len(u.tr.entries)) {
+		return false;
+	};
+	u.picked = h.arg;
+	ui_select(u, u.tr.entries[h.arg].path);
+	u.menu = action::MENU_TREE;
+	u.menu_tx = x;
+	u.menu_ty = y;
+	return true;
+};
+
 fn ui_mouse_down(u: *ui, x: f32, y: f32) action = {
 	u.mx = x;
 	u.my = y;
@@ -1500,6 +1537,9 @@ fn draw_menu(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	} else if (u.menu == action::MENU_PROJECT) {
 		items = project_items[..];
 		mx = u.menu_x[2];
+	} else if (u.menu == action::MENU_TREE) {
+		items = tree_items[..];
+		mx = u.menu_tx;
 	};
 	// Click outside the menu closes it.
 	add_hit(u, action::DISMISS, 0, 0.0, 0.0, cv.w, cv.h);
@@ -1527,8 +1567,17 @@ fn draw_menu(u: *ui, cv: *canvas, th: *theme::theme) void = {
 		w += 20.0f32 * s;
 	};
 	const ih = 32.0f32 * s;
-	const top = TOOLBAR_H * s;
+	let top = TOOLBAR_H * s;
 	const h = ((len(items) + nrec): f32) * ih + sep + 12.0f32 * s;
+	if (u.menu == action::MENU_TREE) {
+		top = u.menu_ty;
+		if (top + h > cv.h) {
+			top = cv.h - h;
+		};
+		if (mx + w > cv.w) {
+			mx = cv.w - w;
+		};
+	};
 	if (th.retro) {
 		fill(ren, mx - 1.0f32, top - 1.0f32, w + 2.0f32, h + 2.0f32, edge(th), 1.0f32);
 		fill(ren, mx, top, w, h, mix(th.bg, WHITE, if (is_light(th)) 0.8f32 else 0.06f32), 1.0f32);

@@ -170,6 +170,8 @@ type app = struct {
 	root: str,
 	// What the dialog is about (rename): the source path. Owned by app.
 	target: str,
+	// Title of the open delete question; the dialog only points at it.
+	del_title: str,
 	th: theme::theme,
 	// Theme in use when the chooser opened, to put it back on cancel. Owned; "" when closed.
 	theme_was: str,
@@ -799,6 +801,61 @@ fn prompt_rename(a: *app) void = {
 	ui_open_prompt(&a.u, action::RENAME, "Rename", "New name or path", r);
 };
 
+fn prompt_delete(a: *app) void = {
+	let src = a.u.sel_path;
+	if (len(src) == 0) {
+		src = cur(a).path;
+	};
+	if (len(src) == 0 || !strings::hasprefix(src, a.root) || src == a.root) {
+		say(a, "Nothing to delete");
+		return;
+	};
+	set_str(&a.target, src);
+	free(a.del_title);
+	a.del_title = fmt::asprintf("Delete {}?", paths::basename(src))!;
+	let items: []str = [];
+	append(items, strings::dup("Delete")!)!;
+	append(items, strings::dup("Cancel")!)!;
+	ui_open_list(&a.u, action::DELETE, a.del_title, "There is no undo: the file is removed from the disk", items);
+	// the safe answer is the one under the cursor
+	a.u.list_sel = 1;
+};
+
+// Removes a.target from the disk and closes the tabs that showed it.
+fn do_delete(a: *app) void = {
+	const p = strings::dup(a.target)!;
+	defer free(p);
+	if (!strings::hasprefix(p, a.root) || p == a.root) {
+		return;
+	};
+	for (let i = len(a.docs); i > 0; i -= 1) {
+		const dp = a.docs[i - 1].path;
+		const inside = dp == p || (strings::hasprefix(dp, p) && strings::hasprefix(strings::trimprefix(dp, p), "/"));
+		if (inside) {
+			a.docs[i - 1].ed.modified = false;
+			close_tab(a, i - 1);
+		};
+	};
+	const gone = match (os::stat(p)) {
+	case let st: fs::filestat =>
+		yield if (fs::isdir(st.mode)) os::rmdirall(p) else os::remove(p);
+	case let e: fs::error =>
+		yield e;
+	};
+	match (gone) {
+	case void => void;
+	case let e: fs::error =>
+		say_error(a, "Could not delete", e);
+		return;
+	};
+	if (a.u.sel_path == p) {
+		ui_select(&a.u, paths::dirname(p));
+	};
+	ui_refresh(&a.u);
+	say(a, "Deleted");
+	notice(a, 0, "files", "Deleted", paths::basename(p), action::NONE, false);
+};
+
 fn prompt_save_as(a: *app) void = {
 	const r = rel_path(a.root, cur(a).path);
 	defer free(r);
@@ -1075,6 +1132,10 @@ fn list_confirm(a: *app) void = {
 		};
 	case action::TRUST =>
 		build_trust_pick(a, at);
+	case action::DELETE =>
+		if (at == 0) {
+			do_delete(a);
+		};
 	case action::QUICK_OPEN =>
 		const full = paths::resolve(a.root, pick);
 		defer free(full);
@@ -1321,6 +1382,8 @@ fn run_action(a: *app, act: action) void = {
 		git_panel_action(a, act);
 	case action::NEW_FILE =>
 		prompt_new_file(a);
+	case action::DELETE =>
+		prompt_delete(a);
 	case action::GOTO_LINE =>
 		ui_open_prompt(&a.u, action::GOTO_LINE, "Go to line",
 			"Line number", "");
@@ -2085,6 +2148,7 @@ export fn main() void = {
 		close_armed = 1,
 		root = "",
 		target = "",
+		del_title = "",
 		th = th,
 		theme_was = "",
 		found = [],
@@ -2294,6 +2358,8 @@ export fn main() void = {
 						a.last_input = sdl_get_ticks();
 					};
 				} else if (m.kind == 1 && m.button == 1 && (tpanel_down(&a, mxp, myp) || bpanel_down(&a, mxp, myp))) {
+					a.last_input = sdl_get_ticks();
+				} else if (m.kind == 1 && m.button == 3 && !ui_modal(&a.u) && ui_context(&a.u, mxp, myp)) {
 					a.last_input = sdl_get_ticks();
 				} else if (m.kind == 1 && m.button != 1 && a.gv.active && !ui_modal(&a.u) && in_area(&a.gv, mxp, myp)) {
 					graph_down(&a, mxp, myp, m.clicks, m.button);
@@ -2579,6 +2645,7 @@ export fn main() void = {
 	builder::finish(&a.feed);
 	free(a.feed_url);
 	free(a.trusted);
+	free(a.del_title);
 	lsp_finish(&a.l);
 	git_finish(&a);
 	edit_close(&a, true);
