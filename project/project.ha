@@ -159,6 +159,23 @@ export fn grep(root: str, files: []str, needle: str, cap: size) []hit = {
 	return out;
 };
 
+// The path with symlinks resolved, or a copy of it when that fails.
+fn real(path: str) str = {
+	match (os::realpath(path)) {
+	case let p: str =>
+		return strings::dup(p)!;
+	case fs::error =>
+		return strings::dup(path)!;
+	};
+};
+
+// A symlink in the tree can lead anywhere; bulk edits stay inside the project.
+fn within(base: str, path: str) bool = {
+	const p = real(path);
+	defer free(p);
+	return strings::hasprefix(p, base) && strings::hasprefix(strings::trimprefix(p, base), "/");
+};
+
 // The files among `files` that contain needle, and how many matches they hold in all (the same
 // matching as grep). The caller frees the list.
 export fn matching(root: str, files: []str, needle: str) ([]str, size) = {
@@ -169,9 +186,14 @@ export fn matching(root: str, files: []str, needle: str) ([]str, size) = {
 		return (out, 0);
 	};
 	const nocase = search::ignore_case(pat);
+	const base = real(root);
+	defer free(base);
 	for (let f .. files) {
 		const full = strings::concat(root, "/", f)!;
 		defer free(full);
+		if (!within(base, full)) {
+			continue;
+		};
 		const data = match (read_small(full)) {
 		case let d: []u8 =>
 			yield d;
@@ -198,9 +220,14 @@ export fn replace(root: str, files: []str, needle: str, repl: str) (size, size) 
 	const nocase = search::ignore_case(pat);
 	let swapped = 0z;
 	let failed = 0z;
+	const base = real(root);
+	defer free(base);
 	for (let f .. files) {
 		const full = strings::concat(root, "/", f)!;
 		defer free(full);
+		if (!within(base, full)) {
+			continue;
+		};
 		const data = match (read_small(full)) {
 		case let d: []u8 =>
 			yield d;
@@ -371,6 +398,21 @@ fn snippet(line: []u8) str = {
 	assert(len(hit) == 2 && n == 4);
 	assert(hit[0] == "a.txt" && hit[1] == "c.txt");
 	const (swapped, failed) = replace(root, hit, "old", "new");
+
+	// a link that leads out of the project is left alone
+	const outside = strings::concat(root, "-outside.txt")!;
+	defer free(outside);
+	const o = os::create(outside, 0o644, fs::flag::WRONLY | fs::flag::TRUNC)!;
+	io::write(o, strings::toutf8("old"))!;
+	io::close(o)!;
+	defer os::remove(outside)!;
+	const link = strings::concat(root, "/d.txt")!;
+	defer free(link);
+	os::symlink(outside, link)!;
+	const only: [_]str = ["d.txt"];
+	const (out_hit, out_n) = matching(root, only[..], "old");
+	defer free_list(out_hit);
+	assert(out_n == 0);
 	assert(swapped == 4 && failed == 0);
 	const check: [_](str, str) = [
 		("a.txt", "new and new\nnew\n"),

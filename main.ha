@@ -880,32 +880,39 @@ fn prompt_delete(a: *app) void = {
 	a.u.list_sel = 1;
 };
 
-// Removes a.target from the disk and closes the tabs that showed it.
+// Removes a.target from the disk and closes the tabs that showed it. Tabs with unsaved changes
+// stay: that text may be the only copy left.
 fn do_delete(a: *app) void = {
 	const p = strings::dup(a.target)!;
 	defer free(p);
 	if (!strings::hasprefix(p, a.root) || p == a.root) {
 		return;
 	};
-	for (let i = len(a.docs); i > 0; i -= 1) {
-		const dp = a.docs[i - 1].path;
-		const inside = dp == p || (strings::hasprefix(dp, p) && strings::hasprefix(strings::trimprefix(dp, p), "/"));
-		if (inside) {
-			a.docs[i - 1].ed.modified = false;
-			close_tab(a, i - 1);
+	let gone: (void | fs::error) = void;
+	if (os::readlink(p) is str) {
+		// only the link: following it could empty a folder somewhere else
+		gone = os::remove(p);
+	} else {
+		match (os::stat(p)) {
+		case let st: fs::filestat =>
+			gone = if (fs::isdir(st.mode)) os::rmdirall(p) else os::remove(p);
+		case let e: fs::error =>
+			gone = e;
 		};
-	};
-	const gone = match (os::stat(p)) {
-	case let st: fs::filestat =>
-		yield if (fs::isdir(st.mode)) os::rmdirall(p) else os::remove(p);
-	case let e: fs::error =>
-		yield e;
 	};
 	match (gone) {
 	case void => void;
 	case let e: fs::error =>
 		say_error(a, "Could not delete", e);
+		ui_refresh(&a.u);
 		return;
+	};
+	for (let i = len(a.docs); i > 0; i -= 1) {
+		const dp = a.docs[i - 1].path;
+		const inside = dp == p || (strings::hasprefix(dp, p) && strings::hasprefix(strings::trimprefix(dp, p), "/"));
+		if (inside && !a.docs[i - 1].ed.modified) {
+			close_tab(a, i - 1);
+		};
 	};
 	if (a.u.sel_path == p) {
 		ui_select(&a.u, paths::dirname(p));

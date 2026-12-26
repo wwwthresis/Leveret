@@ -10,6 +10,7 @@ depends=(sdl3 sdl3_ttf sdl3_image)
 # developed against 0.26.3; older Hare lacks a few calls the file tree uses
 makedepends=('hare>=0.26.3')
 optdepends=(
+	'noto-fonts-cjk: Chinese, Japanese and Korean text'
 	'git: git tab, blame and commits'
 	'ttf-jetbrains-mono: the font Leveret looks for first'
 	'clang: C and C++ completion (clangd)'
