@@ -28,6 +28,8 @@ export type config = struct {
 	git_blame: bool,
 	// Code minimap next to the scrollbar.
 	minimap: bool,
+	// Soft wrap: 0 for prose files only, 1 always, 2 never.
+	wrap: u8,
 	// Fetch announcements from news_url at start.
 	news: bool,
 	news_url: str,
@@ -58,6 +60,7 @@ export fn new() config = config {
 	git = true,
 	git_blame = true,
 	minimap = true,
+	wrap = 0,
 	news = true,
 	news_url = strings::dup(NEWS_URL)!,
 	build = strings::dup("")!,
@@ -301,6 +304,17 @@ fn set(c: *config, key: str, val: str) bool = {
 	case "news_url" =>
 		free(c.news_url);
 		c.news_url = strings::dup(val)!;
+	case "wrap" =>
+		switch (val) {
+		case "auto" =>
+			c.wrap = 0;
+		case "true", "yes", "on" =>
+			c.wrap = 1;
+		case "false", "no", "off" =>
+			c.wrap = 2;
+		case =>
+			return false;
+		};
 	case "minimap" =>
 		switch (val) {
 		case "true", "yes", "on" =>

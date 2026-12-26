@@ -14,6 +14,7 @@ theme = auto         # auto (Hearth in winter, else the system scheme), default,
 lsp = on             # language servers; lsp.<language> = command overrides one
 git = on             # git marks, peek and status; git.blame = off hides the blame text
 minimap = on         # code overview next to the scrollbar (panes under 560 px have none)
+wrap = auto          # soft wrap: auto (text and Markdown only), on, off; Alt+Z flips it for one file
 news = on            # fetch announcements from news_url at start
 news_url = https://raw.githubusercontent.com/wwwthresis/Leveret/main/news.json
 build = ./build.sh    # command for Ctrl+Shift+B; found from the project when empty

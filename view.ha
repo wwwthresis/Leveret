@@ -5,9 +5,11 @@ use buffer;
 use bytes;
 use editor;
 use search;
+use strings;
 use syntax;
 use theme;
 use types::c;
+use wrap;
 
 def MARGIN_X: f32 = 40.0;
 def MARGIN_Y: f32 = 40.0;
@@ -195,6 +197,25 @@ type view = struct {
 	mascot_aspect: f32,
 	// 0 means the mascot is in the corner, 1 means centered in the empty window.
 	mascot_k: f32,
+
+	// Soft wrap. cfg: 0 auto (prose files), 1 on, 2 off; user is the Alt+Z choice for this file.
+	wrap_cfg: u8,
+	wrap_user: u8,
+	wrap_prose: bool,
+	// In effect as of the last frame. wpre[line] is the first visual row of a line, wpre[count]
+	// the total.
+	wrapped: bool,
+	wpre: []size,
+	wcols: size,
+	wserial: u64,
+	wlen: size,
+	wvalid: bool,
+	wtmp: []u8,
+	wrel: []size,
+	wseg: []size,
+	// Column kept by Up/Down, valid while the cursor is where the last move left it.
+	want_x: f32,
+	want_cur: size,
 };
 
 fn view_new() view = {
@@ -260,6 +281,20 @@ fn view_new() view = {
 		mascot = null,
 		mascot_aspect = 1.0,
 		mascot_k = 0.0,
+		wrap_cfg = 0,
+		wrap_user = 0,
+		wrap_prose = false,
+		wrapped = false,
+		wpre = [],
+		wcols = 0,
+		wserial = 0,
+		wlen = 0,
+		wvalid = false,
+		wtmp = [],
+		wrel = [],
+		wseg = [],
+		want_x = 0.0,
+		want_cur = 0,
 	};
 };
 
@@ -336,6 +371,10 @@ fn view_finish(v: *view) void = {
 	free(v.tmp);
 	free(v.find_query);
 	free(v.fline);
+	free(v.wpre);
+	free(v.wtmp);
+	free(v.wrel);
+	free(v.wseg);
 	free(v.caret);
 	free(v.caret_rate);
 	free(v.caret_alpha);
@@ -429,6 +468,153 @@ fn cap_end(b: *buffer::buffer, from: size, end: size, cap: size) size = {
 		e -= 1;
 	};
 	return e;
+};
+
+// Files that read as text rather than code.
+fn is_prose(path: str) bool = {
+	if (len(path) == 0) {
+		return true;
+	};
+	const base = match (strings::rindex(path, '/')) {
+	case let i: size =>
+		yield strings::fromutf8_unsafe(strings::toutf8(path)[i + 1..]);
+	case void =>
+		yield path;
+	};
+	const ext = match (strings::rindex(base, '.')) {
+	case let i: size =>
+		yield strings::fromutf8_unsafe(strings::toutf8(base)[i + 1..]);
+	case void =>
+		// README, LICENSE and friends
+		for (let c .. strings::toutf8(base)) {
+			if (c >= 'a' && c <= 'z') {
+				return false;
+			};
+		};
+		return len(base) > 0;
+	};
+	return ext == "md" || ext == "markdown" || ext == "txt" || ext == "rst" || ext == "adoc" || ext == "org";
+};
+
+def WRAP_MAX: size = 1024 * 1024;
+
+fn wrap_wanted(v: *view) bool = {
+	if (v.wrap_user != 0) {
+		return v.wrap_user == 1;
+	};
+	if (v.wrap_cfg != 0) {
+		return v.wrap_cfg == 1;
+	};
+	return v.wrap_prose;
+};
+
+// Alt+Z; returns the new state.
+fn view_wrap_toggle(v: *view) bool = {
+	const now = !wrap_wanted(v);
+	v.wrap_user = if (now) 1 else 2;
+	v.wvalid = false;
+	return now;
+};
+
+// Brings the row table up to date. False when this view does not wrap.
+fn wrap_sync(v: *view, cv: *canvas, ed: *editor::editor) bool = {
+	const b = &ed.buf;
+	if (!v.bars || !wrap_wanted(v) || b.length > WRAP_MAX) {
+		v.wrapped = false;
+		return false;
+	};
+	const count = buffer::line_count(b);
+	const avail = cv.w - bars_w(v, cv) - left_pad(cv, count) - v.pad_x * cv.scale;
+	const zero: [1]u8 = [48];
+	const cw = text_width(cv.font, zero[..]);
+	let cols = 8z;
+	if (cw > 0.0f32 && avail > cw * 8.0f32) {
+		cols = (avail / cw): size;
+	};
+	if (v.wvalid && v.wcols == cols && v.wserial == ed.last.serial && v.wlen == b.length
+			&& len(v.wpre) == count + 1) {
+		v.wrapped = true;
+		return true;
+	};
+	delete(v.wpre[..]);
+	let total = 0z;
+	for (let line = 0z; line < count; line += 1) {
+		append(v.wpre, total)!;
+		const ls = buffer::line_start(b, line);
+		const le = cap_end(b, ls, buffer::line_end(b, line), LINE_CAP);
+		delete(v.wtmp[..]);
+		buffer::slice_into(b, ls, le, &v.wtmp);
+		total += wrap::rows(v.wtmp, cols, tab_width, null);
+	};
+	append(v.wpre, total)!;
+	v.wcols = cols;
+	v.wserial = ed.last.serial;
+	v.wlen = b.length;
+	v.wvalid = true;
+	v.wrapped = true;
+	return true;
+};
+
+// Fills v.wseg with where the rows of a line start (the first is the line start) and returns the
+// end of the line's text.
+fn line_segs(v: *view, b: *buffer::buffer, line: size) size = {
+	const ls = buffer::line_start(b, line);
+	const le = cap_end(b, ls, buffer::line_end(b, line), LINE_CAP);
+	delete(v.wseg[..]);
+	append(v.wseg, ls)!;
+	if (v.wrapped) {
+		delete(v.wtmp[..]);
+		buffer::slice_into(b, ls, le, &v.wtmp);
+		delete(v.wrel[..]);
+		wrap::rows(v.wtmp, v.wcols, tab_width, &v.wrel);
+		for (let r .. v.wrel) {
+			append(v.wseg, ls + r)!;
+		};
+	};
+	return le;
+};
+
+// The line that owns a visual row.
+fn vrow_line(v: *view, row: size) size = {
+	if (len(v.wpre) < 2) {
+		return 0;
+	};
+	let lo = 0z;
+	let hi = len(v.wpre) - 1;
+	for (hi - lo > 1) {
+		const mid = (lo + hi) / 2;
+		if (v.wpre[mid] <= row) {
+			lo = mid;
+		} else {
+			hi = mid;
+		};
+	};
+	return lo;
+};
+
+// First visual row of a line.
+fn row_of(v: *view, line: size) size = {
+	if (v.wrapped && line < len(v.wpre)) {
+		return v.wpre[line];
+	};
+	return line;
+};
+
+// Visual rows in the whole text.
+fn total_rows(v: *view, b: *buffer::buffer) size = {
+	if (v.wrapped && len(v.wpre) > 0) {
+		return v.wpre[len(v.wpre) - 1];
+	};
+	return buffer::line_count(b);
+};
+
+// Index of the row of a line that holds byte offset pos (after line_segs).
+fn seg_of(v: *view, pos: size) size = {
+	let k = 0z;
+	for (k + 1 < len(v.wseg) && v.wseg[k + 1] <= pos) {
+		k += 1;
+	};
+	return k;
 };
 
 fn prefix_width(v: *view, font: *opaque, b: *buffer::buffer, from: size, to_raw: size) f32 = {
@@ -573,6 +759,9 @@ fn draw_row(
 	y: f32,
 	k: int,
 	bdy: f32,
+	sx: f32,
+	sw: f32,
+	plain: bool,
 ) void = {
 	const t = match (row.tex) {
 	case let t: *opaque =>
@@ -589,15 +778,15 @@ fn draw_row(
 		};
 		for (let j = 0; j < k; j += 1) {
 			const off = bdy * (j: f32) / (k: f32);
-			blit_row(ren, th, row, t, 0.0, row.w, x, y + off, a: u8);
+			blit_row(ren, th, row, t, sx, sw, x + sx, y + off, a: u8);
 		};
 		return;
 	};
 
-	const animated = v.fx_on && line == v.fx_line
+	const animated = !plain && v.fx_on && line == v.fx_line
 		&& (v.fx_pop < 1.0f32 || anim::absf(v.fx_slide) > 0.05f32);
 	if (!animated) {
-		blit_row(ren, th, row, t, 0.0, row.w, x, y, 255);
+		blit_row(ren, th, row, t, sx, sw, x + sx, y, 255);
 		return;
 	};
 
@@ -743,11 +932,24 @@ fn draw_change_bar(v: *view, ren: *opaque, cv: *canvas, th: *theme::theme, line:
 
 // Top of a line on screen (the same math the frame uses).
 fn line_top(v: *view, cv: *canvas, line: size) f32 =
-	cv.oy + v.pad_y * cv.scale + (line: f32) * cv.lh - v.scroll_y;
+	cv.oy + v.pad_y * cv.scale + (row_of(v, line): f32) * cv.lh - v.scroll_y;
+
+// Rows a line takes on screen.
+fn line_rows(v: *view, line: size) size = {
+	if (v.wrapped && line + 1 < len(v.wpre)) {
+		return v.wpre[line + 1] - v.wpre[line];
+	};
+	return 1;
+};
 
 // Where the text of a line ends on screen, for things drawn after it.
 fn line_end_x(v: *view, cv: *canvas, b: *buffer::buffer, line: size) f32 = {
-	const w = prefix_width(v, cv.font, b, buffer::line_start(b, line), buffer::line_end(b, line));
+	const ls = buffer::line_start(b, line);
+	let w = prefix_width(v, cv.font, b, ls, buffer::line_end(b, line));
+	if (v.wrapped) {
+		line_segs(v, b, line);
+		w -= prefix_width(v, cv.font, b, ls, v.wseg[len(v.wseg) - 1]);
+	};
 	return cv.ox + gutter_w(cv, buffer::line_count(b)) + 10.0f32 * cv.scale + w - v.scroll_x;
 };
 
@@ -1004,26 +1206,37 @@ fn view_set_find(v: *view, q: []u8) void = {
 // last frame.
 fn view_hit(v: *view, cv: *canvas, ed: *editor::editor, px: f32, py: f32) size = {
 	const b = &ed.buf;
+	const wrapped = wrap_sync(v, cv, ed);
 	const mx = cv.ox + left_pad(cv, buffer::line_count(b));
 	const my = cv.oy + v.pad_y * cv.scale;
 	let fl = (py - my + v.scroll_y) / cv.lh;
 	if (fl < 0.0f32) {
 		fl = 0.0f32;
 	};
-	let line = fl: size;
-	const count = buffer::line_count(b);
-	if (line >= count) {
-		line = count - 1;
+	let row = fl: size;
+	const rows = total_rows(v, b);
+	if (row >= rows) {
+		row = rows - 1;
+	};
+	let line = row;
+	let k = 0z;
+	if (wrapped) {
+		line = vrow_line(v, row);
+		k = row - v.wpre[line];
 	};
 	const ls = buffer::line_start(b, line);
-	let le = cap_end(b, ls, buffer::line_end(b, line), LINE_CAP);
+	let le = line_segs(v, b, line);
 	if (le > ls && buffer::byte_at(b, le - 1) == 13) {
 		le -= 1;
 	};
-	const x = px - mx + v.scroll_x;
-	let pos = ls;
-	let prev = 0.0f32;
-	for (pos < le) {
+	const sa = v.wseg[k];
+	const last_seg = k + 1 >= len(v.wseg);
+	const sz = if (last_seg) le else v.wseg[k + 1];
+	const base = if (wrapped) prefix_width(v, cv.font, b, ls, sa) else 0.0f32;
+	const x = px - mx + v.scroll_x + base;
+	let pos = sa;
+	let prev = base;
+	for (pos < sz) {
 		const nxt = buffer::next_char(b, pos);
 		const w = prefix_width(v, cv.font, b, ls, nxt);
 		if (x < (prev + w) / 2.0f32) {
@@ -1032,11 +1245,69 @@ fn view_hit(v: *view, cv: *canvas, ed: *editor::editor, px: f32, py: f32) size =
 		prev = w;
 		pos = nxt;
 	};
-	return le;
+	// past the end of a soft row: stay on it, the next offset belongs to the row below
+	if (!last_seg && sz > sa) {
+		return buffer::prev_char(b, sz);
+	};
+	return sz;
+};
+
+// Up and Down by visual rows; false when the view does not wrap (the editor moves by lines then).
+fn view_move_rows(v: *view, cv: *canvas, ed: *editor::editor, dir: int, extend: bool) bool = {
+	if (!wrap_sync(v, cv, ed)) {
+		return false;
+	};
+	const b = &ed.buf;
+	const line = buffer::line_of(b, ed.cur);
+	const ls = buffer::line_start(b, line);
+	line_segs(v, b, line);
+	const k = seg_of(v, ed.cur);
+	const row = v.wpre[line] + k;
+	const rows = total_rows(v, b);
+	if ((dir < 0 && row == 0) || (dir > 0 && row + 1 >= rows)) {
+		return true;
+	};
+	if (ed.cur != v.want_cur) {
+		v.want_x = prefix_width(v, cv.font, b, ls, ed.cur) - prefix_width(v, cv.font, b, ls, v.wseg[k]);
+	};
+	const to = if (dir < 0) row - 1 else row + 1;
+	const tl = vrow_line(v, to);
+	const tk = to - v.wpre[tl];
+	const tls = buffer::line_start(b, tl);
+	let tle = line_segs(v, b, tl);
+	if (tle > tls && buffer::byte_at(b, tle - 1) == 13) {
+		tle -= 1;
+	};
+	const sa = v.wseg[tk];
+	const last_seg = tk + 1 >= len(v.wseg);
+	const sz = if (last_seg) tle else v.wseg[tk + 1];
+	const base = prefix_width(v, cv.font, b, tls, sa);
+	let pos = sa;
+	let prev = base;
+	let found = false;
+	for (pos < sz) {
+		const nxt = buffer::next_char(b, pos);
+		const w = prefix_width(v, cv.font, b, tls, nxt);
+		if (base + v.want_x < (prev + w) / 2.0f32) {
+			found = true;
+			break;
+		};
+		prev = w;
+		pos = nxt;
+	};
+	if (!found && !last_seg && sz > sa) {
+		pos = buffer::prev_char(b, sz);
+	};
+	editor::set_cursor(ed, pos, extend);
+	v.want_cur = ed.cur;
+	return true;
 };
 
 fn view_set_lang(v: *view, path: str) void = {
 	v.lang = syntax::detect(path);
+	v.wrap_prose = is_prose(path);
+	v.wrap_user = 0;
+	v.wvalid = false;
 	v.states_n = 0;
 	view_invalidate(v);
 };
@@ -1078,14 +1349,30 @@ fn view_frame(
 	fit_rows(v, rows + 3);
 	const line_count = buffer::line_count(b);
 
+	const wrapped = wrap_sync(v, cv, ed);
 	if (ed.last.serial != v.seen_serial) {
 		register_change(v, ed, font, lh);
+	};
+	if (wrapped) {
+		// the pop and slide animations assume one row per line
+		v.fx_on = false;
+		v.fx_vshift = 0.0f32;
 	};
 
 	// Cursor target in world coordinates.
 	const cur_line = buffer::line_of(b, ed.cur);
-	const caret_x = prefix_width(v, font, b, buffer::line_start(b, cur_line), ed.cur);
-	const caret_y = (cur_line: f32) * lh;
+	const cur_ls = buffer::line_start(b, cur_line);
+	let caret_x = 0.0f32;
+	let caret_y = 0.0f32;
+	if (wrapped) {
+		line_segs(v, b, cur_line);
+		const ck = seg_of(v, ed.cur);
+		caret_x = prefix_width(v, font, b, cur_ls, ed.cur) - prefix_width(v, font, b, cur_ls, v.wseg[ck]);
+		caret_y = ((v.wpre[cur_line] + ck): f32) * lh;
+	} else {
+		caret_x = prefix_width(v, font, b, cur_ls, ed.cur);
+		caret_y = (cur_line: f32) * lh;
+	};
 	const caret_w = CARET_W * cv.scale;
 
 	// Scrolling follows the cursor only when it has moved: with the wheel
@@ -1094,15 +1381,20 @@ fn view_frame(
 		v.last_cur = ed.cur;
 		follow(v, cv, caret_x, caret_y, rows, left_pad(cv, line_count));
 	};
-	const max_y = ((line_count - 1): f32) * lh;
+	const all_rows = total_rows(v, b);
+	const max_y = ((all_rows - 1): f32) * lh;
 	if (v.target_y > max_y) {
 		v.target_y = max_y;
 	};
 	if (v.target_y < 0.0) {
 		v.target_y = 0.0;
 	};
-	if (v.target_x < 0.0) {
+	if (v.target_x < 0.0 || wrapped) {
 		v.target_x = 0.0;
+		if (wrapped) {
+			v.scroll_x = 0.0;
+			v.vel_x = 0.0;
+		};
 	};
 
 	// Animation steps. The retro look has none: everything lands at once.
@@ -1162,14 +1454,17 @@ fn view_frame(
 	const space_w = text_width(font, sp[..]);
 	const blur_k = anim::blur_samples(v.blur_dy);
 
-	const first = (v.scroll_y / lh): size;
-	let last = first + rows + 1;
-	if (last > line_count - 1) {
-		last = line_count - 1;
+	const first_row = (v.scroll_y / lh): size;
+	let last_row = first_row + rows + 1;
+	if (last_row > all_rows - 1) {
+		last_row = all_rows - 1;
 	};
+	const first = if (wrapped) vrow_line(v, first_row) else first_row;
+	const last = if (wrapped) vrow_line(v, last_row) else last_row;
 	for (let line = first; line <= last; line += 1) {
 		const ls = buffer::line_start(b, line);
-		const le = cap_end(b, ls, buffer::line_end(b, line), LINE_CAP);
+		const le = line_segs(v, b, line);
+		const nseg = len(v.wseg);
 		const slot = line % len(v.rows);
 
 		const lstate = line_state(v, b, line);
@@ -1183,110 +1478,135 @@ fn view_frame(
 		refresh_row(v, ren, font, slot, line, v.scratch, lstate);
 
 		const rx = mx - v.scroll_x;
-		let ry = my + (line: f32) * lh - v.scroll_y;
+		let ry0 = my + (row_of(v, line): f32) * lh - v.scroll_y;
 		if (v.fx_vshift != 0.0f32 && line >= v.fx_vline) {
-			ry += v.fx_vshift;
+			ry0 += v.fx_vshift;
 		};
+		const row = &v.rows[slot];
 
-		// The selection is drawn under the text.
-		if (sel_lo != sel_hi && sel_hi > ls && sel_lo <= le) {
-			let a = ls;
-			if (sel_lo > ls) {
-				a = sel_lo;
-			};
-			let z = le;
-			if (sel_hi < le) {
-				z = sel_hi;
-			};
-			const x0 = prefix_width(v, font, b, ls, a);
-			let x1 = prefix_width(v, font, b, ls, z);
-			if (sel_hi > le) {
-				// The line break is selected too: highlight an "extra" space.
-				x1 += space_w;
-			};
-			if (x1 > x0) {
-				const sel = frect { x = rx + x0, y = ry, w = x1 - x0, h = lh };
-				sdl_set_render_draw_color(ren, th.selection.r, th.selection.g, th.selection.b, 150);
-				sdl_render_fill_rect(ren, &sel);
-			};
-		};
-
-		// Search matches: a soft rectangle under the text.
-		if (len(v.find_query) > 0) {
-			const nocase = search::ignore_case(v.find_query);
-			const qn = len(v.find_query);
-			let at = 0z;
-			for (true) {
-				const m = match (search::find_next(v.fline, v.find_query, at, nocase)) {
-				case let m: size =>
-					yield m;
-				case void =>
-					break;
-				};
-				const x0 = prefix_width(v, font, b, ls, ls + m);
-				const x1 = prefix_width(v, font, b, ls, ls + m + qn);
-				const current = sel_lo == ls + m && sel_hi == ls + m + qn;
-				let alpha: u8 = 70;
-				if (current) {
-					alpha = 120;
-				};
-				const mr = frect { x = rx + x0, y = ry + 1.0f32, w = x1 - x0, h = lh - 2.0f32 };
-				sdl_set_render_draw_color(ren, th.accent.r, th.accent.g, th.accent.b, alpha);
-				sdl_render_fill_rect(ren, &mr);
-				at = m + qn;
-			};
-		};
-
-		// Matching brackets: a soft box around both.
-		if (have_pair) {
-			for (let k = 0z; k < 2; k += 1) {
-				if (pair[k] >= ls && pair[k] < le) {
-					const x0 = prefix_width(v, font, b, ls, pair[k]);
-					const x1 = prefix_width(v, font, b, ls, pair[k] + 1);
-					const br = frect { x = rx + x0, y = ry + 1.0f32, w = x1 - x0, h = lh - 2.0f32 };
-					sdl_set_render_draw_color(ren, th.accent.r, th.accent.g, th.accent.b, 60);
-					sdl_render_fill_rect(ren, &br);
-					const ul = frect { x = rx + x0, y = ry + lh - 2.0f32 * cv.scale, w = x1 - x0, h = 1.5f32 * cv.scale };
-					sdl_set_render_draw_color(ren, th.accent.r, th.accent.g, th.accent.b, 200);
-					sdl_render_fill_rect(ren, &ul);
-				};
-			};
-		};
-
-		// Soft highlight of the line with the caret (not while selecting).
-		if (line == cur_line && sel_lo == sel_hi) {
-			const hl = frect { x = cv.ox, y = ry, w = cv.w - bars_w(v, cv), h = lh };
-			sdl_set_render_draw_color(ren, th.fg.r, th.fg.g, th.fg.b, 12);
-			sdl_render_fill_rect(ren, &hl);
-		};
-
-		draw_row(v, ren, th, &v.rows[slot], line, rx, ry, blur_k, v.blur_dy);
-
-		for (let m .. v.marks) {
-			if (m.to < ls || m.from > le || (m.to == m.from && m.from > le)) {
+		for (let k = 0z; k < nseg; k += 1) {
+			const ry = ry0 + (k: f32) * lh;
+			if (ry + lh < cv.oy || ry > cv.oy + cv.h) {
 				continue;
 			};
-			const from = if (m.from > ls) m.from else ls;
-			let to = if (m.to < le) m.to else le;
-			if (to <= from) {
-				// empty range: underline the character it points at
-				to = if (from < le) buffer::next_char(b, from) else from;
+			const last_seg = k + 1 == nseg;
+			const sa = v.wseg[k];
+			const sz = if (last_seg) le else v.wseg[k + 1];
+			let px0 = 0.0f32;
+			let px1 = row.w;
+			if (wrapped) {
+				if (k > 0) {
+					px0 = prefix_width(v, font, b, ls, sa);
+				};
+				if (!last_seg) {
+					px1 = prefix_width(v, font, b, ls, sz);
+				};
 			};
-			const x0 = prefix_width(v, font, b, ls, from);
-			let x1 = prefix_width(v, font, b, ls, to);
-			if (x1 - x0 < space_w) {
-				x1 = x0 + space_w;
+			// where the start of the line would be if it were on this row
+			const ox = rx - px0;
+
+			// The selection is drawn under the text.
+			if (sel_lo != sel_hi && sel_hi > sa && (if (last_seg) sel_lo <= sz else sel_lo < sz)) {
+				const a = if (sel_lo > sa) sel_lo else sa;
+				const z = if (sel_hi < sz) sel_hi else sz;
+				const x0 = prefix_width(v, font, b, ls, a);
+				let x1 = prefix_width(v, font, b, ls, z);
+				if (last_seg && sel_hi > le) {
+					// The line break is selected too: highlight an "extra" space.
+					x1 += space_w;
+				};
+				if (x1 > x0) {
+					const sel = frect { x = ox + x0, y = ry, w = x1 - x0, h = lh };
+					sdl_set_render_draw_color(ren, th.selection.r, th.selection.g, th.selection.b, 150);
+					sdl_render_fill_rect(ren, &sel);
+				};
 			};
-			const col = sev_color(m.sev);
-			sdl_set_render_draw_color(ren, col.r, col.g, col.b, 230);
-			const step = 2.0f32 * cv.scale;
-			const base = ry + lh - 3.0f32 * cv.scale;
-			let i = 0z;
-			for (let x = x0; x < x1; x += step) {
-				const dy = if (i % 2 == 0) 0.0f32 else 1.5f32 * cv.scale;
-				const seg = frect { x = rx + x, y = base + dy, w = step, h = 1.6f32 * cv.scale };
-				sdl_render_fill_rect(ren, &seg);
-				i += 1;
+
+			// Search matches: a soft rectangle under the text.
+			if (len(v.find_query) > 0) {
+				const nocase = search::ignore_case(v.find_query);
+				const qn = len(v.find_query);
+				let at = 0z;
+				for (true) {
+					const m = match (search::find_next(v.fline, v.find_query, at, nocase)) {
+					case let m: size =>
+						yield m;
+					case void =>
+						break;
+					};
+					at = m + qn;
+					const ms = ls + m;
+					const me = ms + qn;
+					if (me <= sa || ms >= sz) {
+						continue;
+					};
+					const x0 = prefix_width(v, font, b, ls, if (ms > sa) ms else sa);
+					const x1 = prefix_width(v, font, b, ls, if (me < sz) me else sz);
+					const current = sel_lo == ms && sel_hi == me;
+					let alpha: u8 = 70;
+					if (current) {
+						alpha = 120;
+					};
+					const mr = frect { x = ox + x0, y = ry + 1.0f32, w = x1 - x0, h = lh - 2.0f32 };
+					sdl_set_render_draw_color(ren, th.accent.r, th.accent.g, th.accent.b, alpha);
+					sdl_render_fill_rect(ren, &mr);
+				};
+			};
+
+			// Matching brackets: a soft box around both.
+			if (have_pair) {
+				for (let q = 0z; q < 2; q += 1) {
+					if (pair[q] >= sa && pair[q] < sz) {
+						const x0 = prefix_width(v, font, b, ls, pair[q]);
+						const x1 = prefix_width(v, font, b, ls, pair[q] + 1);
+						const br = frect { x = ox + x0, y = ry + 1.0f32, w = x1 - x0, h = lh - 2.0f32 };
+						sdl_set_render_draw_color(ren, th.accent.r, th.accent.g, th.accent.b, 60);
+						sdl_render_fill_rect(ren, &br);
+						const ul = frect { x = ox + x0, y = ry + lh - 2.0f32 * cv.scale, w = x1 - x0, h = 1.5f32 * cv.scale };
+						sdl_set_render_draw_color(ren, th.accent.r, th.accent.g, th.accent.b, 200);
+						sdl_render_fill_rect(ren, &ul);
+					};
+				};
+			};
+
+			// Soft highlight of the line with the caret (not while selecting).
+			if (line == cur_line && sel_lo == sel_hi) {
+				const hl = frect { x = cv.ox, y = ry, w = cv.w - bars_w(v, cv), h = lh };
+				sdl_set_render_draw_color(ren, th.fg.r, th.fg.g, th.fg.b, 12);
+				sdl_render_fill_rect(ren, &hl);
+			};
+
+			draw_row(v, ren, th, row, line, ox, ry, blur_k, v.blur_dy, px0, px1 - px0, wrapped);
+
+			for (let m .. v.marks) {
+				if (m.to < sa || m.from > sz || (m.to == m.from && m.from > sz)) {
+					continue;
+				};
+				if (wrapped && ((!last_seg && m.from >= sz) || (k > 0 && m.to == sa && m.from < m.to))) {
+					continue;
+				};
+				const from = if (m.from > sa) m.from else sa;
+				let to = if (m.to < sz) m.to else sz;
+				if (to <= from) {
+					// empty range: underline the character it points at
+					to = if (from < sz) buffer::next_char(b, from) else from;
+				};
+				const x0 = prefix_width(v, font, b, ls, from);
+				let x1 = prefix_width(v, font, b, ls, to);
+				if (x1 - x0 < space_w) {
+					x1 = x0 + space_w;
+				};
+				const col = sev_color(m.sev);
+				sdl_set_render_draw_color(ren, col.r, col.g, col.b, 230);
+				const step = 2.0f32 * cv.scale;
+				const base = ry + lh - 3.0f32 * cv.scale;
+				let i = 0z;
+				for (let x = x0; x < x1; x += step) {
+					const dy = if (i % 2 == 0) 0.0f32 else 1.5f32 * cv.scale;
+					const seg = frect { x = ox + x, y = base + dy, w = step, h = 1.6f32 * cv.scale };
+					sdl_render_fill_rect(ren, &seg);
+					i += 1;
+				};
 			};
 		};
 	};
@@ -1310,7 +1630,7 @@ fn view_frame(
 		b = ((th.fg.b: u32 + th.bg.b: u32 * 2) / 3): u8,
 	};
 	for (let line = first; line <= last; line += 1) {
-		let ry = my + (line: f32) * lh - v.scroll_y;
+		let ry = my + (row_of(v, line): f32) * lh - v.scroll_y;
 		if (v.fx_vshift != 0.0f32 && line >= v.fx_vline) {
 			ry += v.fx_vshift;
 		};
@@ -1329,7 +1649,7 @@ fn view_frame(
 			sdl_set_render_draw_color(ren, gc.r, gc.g, gc.b, 255);
 			sdl_render_fill_rect(ren, &dot);
 		};
-		draw_change_bar(v, ren, cv, th, line, gw, ry, lh);
+		draw_change_bar(v, ren, cv, th, line, gw, ry, lh * (line_rows(v, line): f32));
 		if (line == cur_line) {
 			draw_number(v, ren, line + 1, cv.ox + gw - 14.0f32 * cv.scale, ry, lh, th.accent, 255);
 		} else {
@@ -1388,4 +1708,5 @@ fn view_reset(v: *view) void = {
 	v.fx_pop = 1.0;
 	v.fx_slide = 0.0;
 	v.fx_vshift = 0.0;
+	v.wvalid = false;
 };

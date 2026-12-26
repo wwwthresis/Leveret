@@ -1885,6 +1885,8 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 		swap_panes(a);
 	} else if (ctrl && is_letter(k.key, SDLK_P)) {
 		run_action(a, action::QUICK_OPEN);
+	} else if ((k.mods & KMOD_ALT) != 0 && is_letter(k.key, SDLK_Z)) {
+		say(a, if (view_wrap_toggle(&a.v)) "Wrap on" else "Wrap off");
 	} else if ((k.mods & KMOD_ALT) != 0 && (k.key == SDLK_UP || k.key == SDLK_DOWN)) {
 		editor::move_lines(ted(a), k.key == SDLK_UP);
 	} else if (!ctrl && k.key == SDLK_TAB) {
@@ -1926,6 +1928,9 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 		};
 	} else if (ctrl && is_letter(k.key, SDLK_Y)) {
 		editor::redo(ted(a));
+	} else if (!ctrl && (k.key == SDLK_UP || k.key == SDLK_DOWN)
+			&& view_move_rows(&a.v, &a.ecv, ted(a), if (k.key == SDLK_UP) -1 else 1, shift)) {
+		void;
 	} else {
 		apply_key(ted(a), k.key, shift, page);
 	};
@@ -2133,6 +2138,8 @@ export fn main() void = {
 	a.v2.bars = true;
 	a.v.map_on = cfg.minimap;
 	a.v2.map_on = cfg.minimap;
+	a.v.wrap_cfg = cfg.wrap;
+	a.v2.wrap_cfg = cfg.wrap;
 	append(a.docs, new_doc(ed, ""))!;
 	a.close_armed = len(a.docs);
 	view_set_mascot(&a.v, load_mascot(ren));

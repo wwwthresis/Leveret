@@ -49,11 +49,46 @@ fn max_scroll(cv: *canvas, count: size) f32 = {
 	return m;
 };
 
+// Rows the scroll range is measured in: the visual ones when lines wrap.
+fn scroll_rows(v: *view, count: size) size = {
+	if (v.wrapped && len(v.wpre) > 0) {
+		return v.wpre[len(v.wpre) - 1];
+	};
+	return count;
+};
+
+// Line (with a fraction) at a visual row, and back; the minimap draws lines, the view scrolls rows.
+fn row_to_line_f(v: *view, row: f32) f32 = {
+	if (!v.wrapped || len(v.wpre) < 2 || row <= 0.0f32) {
+		return row;
+	};
+	const total = v.wpre[len(v.wpre) - 1];
+	if (row >= (total: f32)) {
+		return ((len(v.wpre) - 1): f32) + (row - (total: f32));
+	};
+	const line = vrow_line(v, row: size);
+	const n = v.wpre[line + 1] - v.wpre[line];
+	return (line: f32) + (row - (v.wpre[line]: f32)) / (n: f32);
+};
+
+fn line_to_row_f(v: *view, line: f32) f32 = {
+	if (!v.wrapped || len(v.wpre) < 2 || line <= 0.0f32) {
+		return line;
+	};
+	const count = len(v.wpre) - 1;
+	if (line >= (count: f32)) {
+		return (v.wpre[count]: f32) + (line - (count: f32));
+	};
+	const l = line: size;
+	const n = v.wpre[l + 1] - v.wpre[l];
+	return (v.wpre[l]: f32) + (line - (l: f32)) * (n: f32);
+};
+
 // ---- geometry ----
 
 // Thumb of the scrollbar: top and height in pixels.
 fn thumb(v: *view, cv: *canvas, count: size) (f32, f32) = {
-	const total = max_scroll(cv, count) + cv.h;
+	const total = max_scroll(cv, scroll_rows(v, count)) + cv.h;
 	let h = cv.h * cv.h / total;
 	const min_h = 24.0f32 * cv.scale;
 	if (h < min_h) {
@@ -62,7 +97,7 @@ fn thumb(v: *view, cv: *canvas, count: size) (f32, f32) = {
 	if (h > cv.h) {
 		h = cv.h;
 	};
-	const f = anim::clamp01(v.scroll_y / max_scroll(cv, count));
+	const f = anim::clamp01(v.scroll_y / max_scroll(cv, scroll_rows(v, count)));
 	return (cv.oy + f * (cv.h - h), h);
 };
 
@@ -72,7 +107,7 @@ fn map_offset(v: *view, cv: *canvas, count: size) f32 = {
 	if (total <= cv.h) {
 		return 0.0f32;
 	};
-	return anim::clamp01(v.scroll_y / max_scroll(cv, count)) * (total - cv.h);
+	return anim::clamp01(v.scroll_y / max_scroll(cv, scroll_rows(v, count))) * (total - cv.h);
 };
 
 fn bars_hit(v: *view, cv: *canvas, x: f32, y: f32) u8 = {
@@ -93,7 +128,7 @@ fn bars_hit(v: *view, cv: *canvas, x: f32, y: f32) u8 = {
 
 fn bars_scroll_to(v: *view, cv: *canvas, ed: *editor::editor, which: u8, y: f32, jump: bool) void = {
 	const count = buffer::line_count(&ed.buf);
-	const top = max_scroll(cv, count);
+	const top = max_scroll(cv, scroll_rows(v, count));
 	let to = 0.0f32;
 	if (which == HIT_BAR) {
 		const (_, th) = thumb(v, cv, count);
@@ -104,7 +139,7 @@ fn bars_scroll_to(v: *view, cv: *canvas, ed: *editor::editor, which: u8, y: f32,
 		to = anim::clamp01((y - v.drag_off - cv.oy) / room) * top;
 	} else {
 		const line = (y - cv.oy + map_offset(v, cv, count)) / (MAP_LINE_H * cv.scale);
-		to = (line - page_lines(cv) / 2.0f32) * cv.lh;
+		to = (line_to_row_f(v, line) - page_lines(cv) / 2.0f32) * cv.lh;
 		if (to < 0.0f32) {
 			to = 0.0f32;
 		};
@@ -260,8 +295,10 @@ fn draw_bars(v: *view, cv: *canvas, ed: *editor::editor, th: *theme::theme, cur_
 		};
 
 		// the part of the file on the screen
-		const sy = cv.oy + v.scroll_y / cv.lh * lh - off;
-		const sh = page_lines(cv) * lh;
+		const top_row = v.scroll_y / cv.lh;
+		const top_line = row_to_line_f(v, top_row);
+		const sy = cv.oy + top_line * lh - off;
+		const sh = (row_to_line_f(v, top_row + page_lines(cv)) - top_line) * lh;
 		const lit = if (v.drag == HIT_MAP) 0.16f32 else if (v.hot == HIT_MAP) 0.11f32 else 0.07f32;
 		fill(ren, mx, sy, mw, sh, th.fg, lit);
 

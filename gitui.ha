@@ -582,7 +582,11 @@ fn git_gutter_click(a: *app, x: f32, y: f32) bool = {
 	if (rel < 0.0f32) {
 		return false;
 	};
-	const line = (rel / cv.lh): size;
+	let line = (rel / cv.lh): size;
+	if (a.v.wrapped && len(a.v.wpre) > 1) {
+		const last = len(a.v.wpre) - 2;
+		line = if (line >= a.v.wpre[last + 1]) last + 1 else vrow_line(&a.v, line);
+	};
 	for (let i = 0z; i < len(gd.hunks); i += 1) {
 		const h = gd.hunks[i];
 		const hit = if (h.new_len == 0) line == h.new_start
@@ -912,7 +916,7 @@ fn draw_ghost(a: *app, full: *canvas, th: *theme::theme) void = {
 		g.ghost_line = line;
 	};
 	const cv = &a.ecv;
-	const y = line_top(&a.v, cv, line);
+	const y = line_top(&a.v, cv, line) + ((line_rows(&a.v, line) - 1): f32) * cv.lh;
 	const x = line_end_x(&a.v, cv, b, line) + 36.0f32 * cv.scale;
 	if (y + cv.lh < cv.oy || y > cv.oy + cv.h) {
 		return;

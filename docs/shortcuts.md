@@ -15,6 +15,7 @@
 | Comment line or selection | `Ctrl+/` |
 | Duplicate line | `Ctrl+D` |
 | Move lines | `Alt+Up` / `Alt+Down` |
+| Toggle line wrap | `Alt+Z` |
 | Indent / dedent | `Tab` / `Shift+Tab` |
 | Text zoom | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Rename file | `F2` |
