@@ -1,5 +1,6 @@
 // project: walking a project folder for quick open and project-wide search.
 
+use atomic;
 use fs;
 use io;
 use os;
@@ -158,6 +159,69 @@ export fn grep(root: str, files: []str, needle: str, cap: size) []hit = {
 	return out;
 };
 
+// The files among `files` that contain needle, and how many matches they hold in all (the same
+// matching as grep). The caller frees the list.
+export fn matching(root: str, files: []str, needle: str) ([]str, size) = {
+	let out: []str = [];
+	let total = 0z;
+	const pat = strings::toutf8(needle);
+	if (len(pat) == 0) {
+		return (out, 0);
+	};
+	const nocase = search::ignore_case(pat);
+	for (let f .. files) {
+		const full = strings::concat(root, "/", f)!;
+		defer free(full);
+		const data = match (read_small(full)) {
+		case let d: []u8 =>
+			yield d;
+		case void =>
+			continue;
+		};
+		defer free(data);
+		const (n, _) = search::count(data, pat, 0, nocase);
+		if (n > 0) {
+			append(out, strings::dup(f)!)!;
+			total += n;
+		};
+	};
+	return (out, total);
+};
+
+// Replaces needle by repl in each of the files; returns how many matches were replaced and how
+// many files could not be written (those stay as they were).
+export fn replace(root: str, files: []str, needle: str, repl: str) (size, size) = {
+	const pat = strings::toutf8(needle);
+	if (len(pat) == 0) {
+		return (0, 0);
+	};
+	const nocase = search::ignore_case(pat);
+	let swapped = 0z;
+	let failed = 0z;
+	for (let f .. files) {
+		const full = strings::concat(root, "/", f)!;
+		defer free(full);
+		const data = match (read_small(full)) {
+		case let d: []u8 =>
+			yield d;
+		case void =>
+			continue;
+		};
+		defer free(data);
+		const (out, n) = search::replace_all(data, pat, strings::toutf8(repl), nocase);
+		defer free(out);
+		if (n == 0) {
+			continue;
+		};
+		if (atomic::write(full, out)) {
+			swapped += n;
+		} else {
+			failed += 1;
+		};
+	};
+	return (swapped, failed);
+};
+
 // File contents, or void for unreadable, too big or binary files.
 fn read_small(path: str) ([]u8 | void) = {
 	const st = match (os::stat(path)) {
@@ -278,4 +342,46 @@ fn snippet(line: []u8) str = {
 	const few = grep(root, list[..], "needle", 2);
 	defer free_hits(few);
 	assert(len(few) == 2);
+};
+
+@test fn replace_rewrites_only_matching_files() void = {
+	const base = os::tryenv("TMPDIR", "/tmp");
+	const root = strings::concat(base, "/leveret-replace-test")!;
+	defer free(root);
+	match (os::rmdirall(root)) {
+	case => void;
+	};
+	assert(!(os::mkdir(root, 0o755) is fs::error));
+	defer os::rmdirall(root)!;
+	const put: [_](str, str) = [
+		("a.txt", "old and Old\nOLD\n"),
+		("b.txt", "nothing here\n"),
+		("c.txt", "an old one\r\n"),
+	];
+	for (let (name, body) .. put) {
+		const p = strings::concat(root, "/", name)!;
+		defer free(p);
+		const f = os::create(p, 0o644, fs::flag::WRONLY)!;
+		io::write(f, strings::toutf8(body))!;
+		io::close(f)!;
+	};
+	const list: [_]str = ["a.txt", "b.txt", "c.txt"];
+	const (hit, n) = matching(root, list[..], "old");
+	defer free_list(hit);
+	assert(len(hit) == 2 && n == 4);
+	assert(hit[0] == "a.txt" && hit[1] == "c.txt");
+	const (swapped, failed) = replace(root, hit, "old", "new");
+	assert(swapped == 4 && failed == 0);
+	const check: [_](str, str) = [
+		("a.txt", "new and new\nnew\n"),
+		("b.txt", "nothing here\n"),
+		("c.txt", "an new one\r\n"),
+	];
+	for (let (name, want) .. check) {
+		const p = strings::concat(root, "/", name)!;
+		defer free(p);
+		const got = read_small(p) as []u8;
+		defer free(got);
+		assert(strings::fromutf8_unsafe(got) == want);
+	};
 };

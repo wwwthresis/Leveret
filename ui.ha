@@ -97,6 +97,9 @@ type action = enum u8 {
 	TRUST,
 	MENU_TREE,
 	DELETE,
+	REPLACE_PROJECT,
+	REPLACE_WITH,
+	REPLACE_GO,
 	QUICK_OPEN,
 	LIST_ROW,
 	SEARCH,
@@ -159,6 +162,7 @@ const edit_items: [_]item = [
 	item { label = "Go to line…", hint = "Ctrl+G", act = action::GOTO_LINE },
 	item { label = "Split editor", hint = "Ctrl+\\", act = action::SPLIT },
 	item { label = "Search in project…", hint = "Ctrl+Shift+F", act = action::SEARCH },
+	item { label = "Replace in project…", hint = "Ctrl+Shift+H", act = action::REPLACE_PROJECT },
 	item { label = "Stage file", hint = "", act = action::GIT_STAGE_FILE },
 	item { label = "Unstage file", hint = "", act = action::GIT_UNSTAGE_FILE },
 ];

@@ -172,6 +172,9 @@ type app = struct {
 	target: str,
 	// Title of the open delete question; the dialog only points at it.
 	del_title: str,
+	// What the project-wide replace looks for and puts instead, kept between its dialogs.
+	rfind: str,
+	rwith: str,
 	th: theme::theme,
 	// Theme in use when the chooser opened, to put it back on cancel. Owned; "" when closed.
 	theme_was: str,
@@ -801,6 +804,68 @@ fn prompt_rename(a: *app) void = {
 	ui_open_prompt(&a.u, action::RENAME, "Rename", "New name or path", r);
 };
 
+// What the replacement is going to touch, then the question.
+fn replace_preview(a: *app, repl: str) void = {
+	const files = project::files(a.root, 20000);
+	defer project::free_list(files);
+	const (hit, n) = project::matching(a.root, files, a.rfind);
+	defer project::free_list(hit);
+	if (n == 0) {
+		say(a, "Nothing found");
+		return;
+	};
+	free(a.rwith);
+	a.rwith = strings::dup(repl)!;
+	free(a.del_title);
+	a.del_title = fmt::asprintf("Replace {} matches in {} files?", n, len(hit))!;
+	let items: []str = [];
+	append(items, strings::dup("Replace all")!)!;
+	append(items, strings::dup("Cancel")!)!;
+	ui_open_list(&a.u, action::REPLACE_GO, a.del_title,
+		"Files are rewritten on disk; open tabs with unsaved changes are skipped", items);
+	a.u.list_sel = 1;
+};
+
+// Open files with unsaved changes are left out: the editor's copy is the newer one.
+fn do_replace_project(a: *app) void = {
+	const files = project::files(a.root, 20000);
+	defer project::free_list(files);
+	const (hit, _) = project::matching(a.root, files, a.rfind);
+	defer project::free_list(hit);
+	let ok: []str = [];
+	defer free(ok);
+	let skipped = 0z;
+	for (let h .. hit) {
+		const full = paths::resolve(a.root, h);
+		defer free(full);
+		const at = find_doc(a, full);
+		if (at < len(a.docs) && a.docs[at].ed.modified) {
+			skipped += 1;
+		} else {
+			append(ok, h)!;
+		};
+	};
+	const (n, failed) = project::replace(a.root, ok, a.rfind, a.rwith);
+	for (let h .. ok) {
+		const full = paths::resolve(a.root, h);
+		defer free(full);
+		const at = find_doc(a, full);
+		if (at < len(a.docs)) {
+			reload_doc(a, at);
+		};
+	};
+	ui_refresh(&a.u);
+	let msg = fmt::asprintf("Replaced {} matches", n)!;
+	if (skipped > 0 || failed > 0) {
+		const more = fmt::asprintf("{}; {} files skipped", msg, skipped + failed)!;
+		free(msg);
+		msg = more;
+	};
+	defer free(msg);
+	say(a, msg);
+	notice(a, if (failed > 0) 1u8 else 0u8, "files", "Replace in project", msg, action::NONE, false);
+};
+
 fn prompt_delete(a: *app) void = {
 	let src = a.u.sel_path;
 	if (len(src) == 0) {
@@ -1136,6 +1201,10 @@ fn list_confirm(a: *app) void = {
 		if (at == 0) {
 			do_delete(a);
 		};
+	case action::REPLACE_GO =>
+		if (at == 0) {
+			do_replace_project(a);
+		};
 	case action::QUICK_OPEN =>
 		const full = paths::resolve(a.root, pick);
 		defer free(full);
@@ -1184,6 +1253,26 @@ fn confirm_prompt(a: *app) void = {
 		if (len(needle) > 0) {
 			run_search(a, needle);
 		};
+		return;
+	};
+	if (kind == action::REPLACE_PROJECT) {
+		const needle = strings::dup(ui_prompt_str(&a.u))!;
+		ui_close_prompt(&a.u);
+		if (len(needle) == 0) {
+			free(needle);
+			return;
+		};
+		free(a.rfind);
+		a.rfind = needle;
+		ui_open_prompt(&a.u, action::REPLACE_WITH, "Replace with",
+			"Leave it empty to delete the matches", "");
+		return;
+	};
+	if (kind == action::REPLACE_WITH) {
+		const repl = strings::dup(ui_prompt_str(&a.u))!;
+		defer free(repl);
+		ui_close_prompt(&a.u);
+		replace_preview(a, repl);
 		return;
 	};
 	// no trimming for a passphrase: spaces can be part of it
@@ -1384,6 +1473,13 @@ fn run_action(a: *app, act: action) void = {
 		prompt_new_file(a);
 	case action::DELETE =>
 		prompt_delete(a);
+	case action::REPLACE_PROJECT =>
+		if (len(a.root) == 0) {
+			say(a, "Open a folder first");
+		} else {
+			ui_open_prompt(&a.u, action::REPLACE_PROJECT, "Replace in project",
+				"Text to find; case is ignored unless it has capitals", "");
+		};
 	case action::GOTO_LINE =>
 		ui_open_prompt(&a.u, action::GOTO_LINE, "Go to line",
 			"Line number", "");
@@ -1932,6 +2028,8 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 		zoom_by(a, -ZOOM_STEP);
 	} else if (ctrl && (k.key == SDLK_0 || k.key == SDLK_KP_0)) {
 		zoom_to(a, font_pt);
+	} else if (ctrl && shift && is_letter(k.key, SDLK_H)) {
+		run_action(a, action::REPLACE_PROJECT);
 	} else if (ctrl && is_letter(k.key, SDLK_H)) {
 		open_replace(a);
 	} else if (ctrl && k.key == SDLK_SLASH) {
@@ -2149,6 +2247,8 @@ export fn main() void = {
 		root = "",
 		target = "",
 		del_title = "",
+		rfind = "",
+		rwith = "",
 		th = th,
 		theme_was = "",
 		found = [],
@@ -2646,6 +2746,8 @@ export fn main() void = {
 	free(a.feed_url);
 	free(a.trusted);
 	free(a.del_title);
+	free(a.rfind);
+	free(a.rwith);
 	lsp_finish(&a.l);
 	git_finish(&a);
 	edit_close(&a, true);

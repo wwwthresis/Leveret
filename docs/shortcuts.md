@@ -10,6 +10,7 @@
 | Go to line | `Ctrl+G` |
 | Quick open file | `Ctrl+P` |
 | Search in project | `Ctrl+Shift+F` |
+| Replace in project | `Ctrl+Shift+H` |
 | Split editor / switch pane | `Ctrl+\` / `F6` |
 | Next / previous git change | `F7` / `Shift+F7` |
 | Comment line or selection | `Ctrl+/` |
