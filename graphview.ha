@@ -315,7 +315,7 @@ fn gview_finish(gv: *gview) void = {
 	view_finish(&gv.pv);
 	view_finish(&gv.edv);
 	editor::finish(&gv.ed);
-	ttf_close_font(gv.gfont);
+	close_font(gv.gfont);
 	free(gv.ev);
 	free(gv.eidx);
 	free(gv.frames);

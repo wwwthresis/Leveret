@@ -6,6 +6,7 @@ Settings live in `~/.config/leveret/config` (or `$XDG_CONFIG_HOME/leveret/config
 # ~/.config/leveret/config
 font = /usr/share/fonts/TTF/MyMono.ttf
 font_size = 22
+# fallback_font = /usr/share/fonts/TTF/Other.ttf   # tried first for characters the main font lacks
 tab_width = 4        # columns per tab stop
 indent = auto        # auto, tab, or a number of spaces; used when the file shows no style
 opacity = 92

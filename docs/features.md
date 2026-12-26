@@ -10,6 +10,7 @@
   lists the matching lines, and a result opens at its line. Smart case, 500 results at most, files over 1 MB are skipped.
 - Replace in project (`Ctrl+Shift+H`): asks what to find and what to put instead, says how many matches in how many files, and rewrites them only after you confirm. Open tabs with unsaved changes are skipped.
 - Right-click a file or folder in the tree for new file, new folder, rename and delete. Delete asks first and cannot be undone.
+- Characters the editor font lacks come from fallback fonts: emoji from the bundled Noto Emoji (monochrome), CJK and symbols from Noto/DejaVu when installed (`noto-fonts-cjk` on Arch).
 - Long lines wrap in Markdown and text files (`wrap = on` wraps everything, `Alt+Z` flips it for one file). Up and Down move by screen rows.
 - Split editor (`Ctrl+\`): two panes side by side, each with its own file, scroll and cursor; click a pane or press `F6` to move the focus, and the tabs change what the focused pane shows
 - Scrollbar and minimap: drag the thumb, or click or drag the minimap (git changes show along its edge); the wheel and jumps ease in and out. `minimap = off` hides the map

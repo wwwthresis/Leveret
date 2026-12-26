@@ -113,12 +113,6 @@ fn apply_key(ed: *editor::editor, key: u32, shift: bool, page: size) bool = {
 	return true;
 };
 
-fn open_font(path: str, pt: f32) nullable *opaque = {
-	const p = cstr(path);
-	defer free(p);
-	return ttf_open_font(&p[0]: *const c::char, pt);
-};
-
 // Editor text size; the config file can change it.
 let font_pt: f32 = 22.0;
 def GRAPH_PT: f32 = 15.0;
@@ -280,7 +274,7 @@ fn zoom_to(a: *app, pt: f32) void = {
 	match (open_font(a.fontpath, p * a.scale)) {
 	case let nf: *opaque =>
 		const old = ttf_get_font_line_skip(a.efont): f32;
-		ttf_close_font(a.efont);
+		close_font(a.efont);
 		a.efont = nf;
 		a.ed_pt = p;
 		const k = (ttf_get_font_line_skip(nf): f32) / old;
@@ -343,7 +337,7 @@ fn set_ui_font(a: *app, retro: bool) void = {
 	};
 	match (open_font(path, font_pt * a.scale)) {
 	case let nf: *opaque =>
-		ttf_close_font(a.font);
+		close_font(a.font);
 		a.font = nf;
 		a.upath = path;
 		ui_flush(&a.u);
@@ -2127,6 +2121,7 @@ export fn main() void = {
 	let arg = "";
 	let fontpath = "";
 	let have_font = false;
+	fallback_first = cfg.fallback_font;
 	match (find_font(cfg.font)) {
 	case let f: str =>
 		fontpath = f;
@@ -2551,17 +2546,17 @@ export fn main() void = {
 			if (ns >= 0.5f32 && ns != a.scale) {
 				match (open_font(a.upath, font_pt * ns)) {
 				case let nf: *opaque =>
-					ttf_close_font(a.font);
+					close_font(a.font);
 					a.font = nf;
 					match (open_font(a.fontpath, a.ed_pt * ns)) {
 					case let ef: *opaque =>
-						ttf_close_font(a.efont);
+						close_font(a.efont);
 						a.efont = ef;
 					case null => void;
 					};
 					match (open_font(a.fontpath, GRAPH_PT * ns)) {
 					case let gf: *opaque =>
-						ttf_close_font(a.gv.gfont);
+						close_font(a.gv.gfont);
 						a.gv.gfont = gf;
 						a.gv.g_lh = ttf_get_font_line_skip(gf): f32;
 						a.gv.scale = ns;
@@ -2756,8 +2751,8 @@ export fn main() void = {
 	ui_finish(&a.u);
 	view_finish(&a.v);
 	view_finish(&a.v2);
-	ttf_close_font(a.efont);
-	ttf_close_font(a.font);
+	close_font(a.efont);
+	close_font(a.font);
 	for (let i = 0z; i < len(a.docs); i += 1) {
 		editor::finish(&a.docs[i].ed);
 		if (len(a.docs[i].path) > 0) {

@@ -9,6 +9,8 @@ use strings;
 export type config = struct {
 	// Font file; empty means search the usual places.
 	font: str,
+	// Extra font for characters the main one lacks, tried before the built-in list.
+	fallback_font: str,
 	// Editor text size in points; 0 keeps the built-in size.
 	font_size: f32,
 	// Columns a tab stop spans; 0 keeps the built-in width.
@@ -50,6 +52,7 @@ def NEWS_URL: str = "https://raw.githubusercontent.com/wwwthresis/Leveret/main/n
 
 export fn new() config = config {
 	font = "",
+	fallback_font = "",
 	font_size = 0.0,
 	tab_width = 0,
 	indent = "",
@@ -71,6 +74,7 @@ export fn new() config = config {
 
 export fn finish(c: *config) void = {
 	free(c.font);
+	free(c.fallback_font);
 	free(c.theme);
 	free(c.build);
 	free(c.check);
@@ -336,6 +340,9 @@ fn set(c: *config, key: str, val: str) bool = {
 	case "font" =>
 		free(c.font);
 		c.font = strings::dup(val)!;
+	case "fallback_font" =>
+		free(c.fallback_font);
+		c.fallback_font = strings::dup(val)!;
 	case "font_size" =>
 		const v = match (strconv::stof64(val)) {
 		case let v: f64 =>

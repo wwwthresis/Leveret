@@ -100,7 +100,7 @@ fn greet_finish(g: *greet) void = {
 	free(g.subtitle);
 	match (g.font) {
 	case let f: *opaque =>
-		ttf_close_font(f);
+		close_font(f);
 	case null => void;
 	};
 };

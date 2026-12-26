@@ -150,6 +150,8 @@ type vertex = struct {
 @symbol("TTF_Quit") fn ttf_quit() void;
 @symbol("TTF_OpenFont") fn ttf_open_font(file: *const c::char, ptsize: f32) nullable *opaque;
 @symbol("TTF_CloseFont") fn ttf_close_font(font: *opaque) void;
+@symbol("TTF_AddFallbackFont") fn ttf_add_fallback_font(font: *opaque, fallback: *opaque) bool;
+@symbol("TTF_ClearFallbackFonts") fn ttf_clear_fallback_fonts(font: *opaque) void;
 @symbol("TTF_GetFontLineSkip") fn ttf_get_font_line_skip(font: *opaque) int;
 @symbol("TTF_RenderText_Blended") fn ttf_render_text_blended(font: *opaque, text: *const c::char, length: size, fg: color) nullable *opaque;
 @symbol("TTF_GetStringSize") fn ttf_get_string_size(font: *opaque, text: *const c::char, length: size, w: *int, h: *int) bool;

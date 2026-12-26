@@ -141,3 +141,4 @@ Leveret's source code is released under the [MIT License](LICENSE).
 - Built with [Hare](https://harelang.org) and [SDL3](https://libsdl.org). Inspired by Zed, Helix and Lapce.
 
 The greeting uses Playfair Display Italic under the SIL Open Font License (`assets/GREETING-FONT-LICENSE.txt`).
+Emoji are drawn with Noto Emoji, also under the OFL (`assets/EMOJI-FONT-LICENSE.txt`).
