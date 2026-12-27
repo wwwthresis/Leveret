@@ -640,6 +640,8 @@ fn git_revert(a: *app) void = {
 	const lines = buffer::line_count(b);
 	const old = editor::normalize_eol(&d.ed, git::slice_lines(gd.base, h.old_start, h.old_len));
 	defer free(old);
+	const before = buffer::to_bytes(b);
+	defer free(before);
 
 	switch (git::edit_of(h)) {
 	case git::edit::MODIFIED =>
@@ -673,6 +675,9 @@ fn git_revert(a: *app) void = {
 	};
 	g.peek = false;
 	say(a, "Change reverted (Ctrl+Z to undo)");
+	const after = buffer::to_bytes(b);
+	defer free(after);
+	grave_compare(a, d.path, before, after);
 };
 
 fn git_stage_hunk(a: *app) void = {

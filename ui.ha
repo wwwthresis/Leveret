@@ -96,6 +96,16 @@ type action = enum u8 {
 	THEME,
 	TRUST,
 	MENU_TREE,
+	GRAVE_NOTE,
+	GRAVE_ADD,
+	GRAVE_OPEN,
+	GRAVE_BODY,
+	GRAVE_OLDER,
+	GRAVE_NEWER,
+	GRAVE_COPY,
+	GRAVE_FORGET,
+	GRAVE_CLOSE,
+	LSP_LIST,
 	DELETE,
 	REPLACE_PROJECT,
 	REPLACE_WITH,
@@ -163,6 +173,7 @@ const edit_items: [_]item = [
 	item { label = "Split editor", hint = "Ctrl+\\", act = action::SPLIT },
 	item { label = "Search in project…", hint = "Ctrl+Shift+F", act = action::SEARCH },
 	item { label = "Replace in project…", hint = "Ctrl+Shift+H", act = action::REPLACE_PROJECT },
+	item { label = "Record as failed attempt…", hint = "", act = action::GRAVE_ADD },
 	item { label = "Stage file", hint = "", act = action::GIT_STAGE_FILE },
 	item { label = "Unstage file", hint = "", act = action::GIT_UNSTAGE_FILE },
 ];
@@ -178,6 +189,7 @@ const project_items: [_]item = [
 	item { label = "Quick open…", hint = "Ctrl+P", act = action::QUICK_OPEN },
 	item { label = "Choose theme…", hint = "", act = action::THEME },
 	item { label = "Window opacity", hint = "", act = action::OPACITY },
+	item { label = "Language servers…", hint = "", act = action::LSP_LIST },
 	item { label = "About Leveret", hint = "", act = action::ABOUT },
 ];
 

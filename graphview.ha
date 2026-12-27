@@ -1915,6 +1915,11 @@ fn card_box(a: *app, th: *theme::theme, i: size, dim: bool, lod: code_lod) void 
 
 	const hh = (gv.g_lh + 12.0f32 * s) * z;
 	brrect(b, retro, x, y, w, hh, r, st.kcol, 0.16f32 * k);
+	// a mark for functions that were tried and rolled back; readable even zoomed out
+	if (n.kind == graph::nkind::FN && grave_count(a, gv.g.files[n.file].path, n.name) > 0) {
+		brrect(b, retro, x - 4.0f32 * s * z, y - 4.0f32 * s * z, 12.0f32 * s * z, 12.0f32 * s * z,
+			6.0f32 * s * z, th.accent, 1.0f32);
+	};
 	if (n.pinned && z >= TEXT_ZOOM) {
 		brrect(b, retro, x + w - 9.0f32 * s * z, y + 5.0f32 * s * z, 5.0f32 * s * z, 5.0f32 * s * z, 2.5f32 * s * z, th.accent, 0.9f32 * k);
 	};
@@ -1995,12 +2000,18 @@ fn card_text(a: *app, full: *canvas, th: *theme::theme, i: size, dim: bool, lod:
 	if (z < TEXT_ZOOM) {
 		return;
 	};
+	let used = kw + nw;
+	if (!is_type && grave_count(a, gv.g.files[n.file].path, n.name) > 0) {
+		used += 10.0f32 * s * z;
+		used += gtext(gv, ren, th, KIND_KEY + 2, strings::toutf8("tried"), x + pad + used, ty, z,
+			inner - used, th.accent, k);
+	};
 	// File and line, right aligned if there is room.
 	const c = &gv.cards[i];
 	const label = strings::toutf8(c.label);
 	const lw = gmeasure(gv, ren, i * 16 + 2, label) * z;
 	const fx = x + w - pad - lw;
-	if (lw > 0.0f32 && fx > x + pad + kw + nw + 14.0f32 * s * z) {
+	if (lw > 0.0f32 && fx > x + pad + used + 14.0f32 * s * z) {
 		gtext(gv, ren, th, i * 16 + 2, label, fx, ty, z, lw + 1.0f32, mix(th.fg, th.bg, 0.55f32), k);
 	};
 	if (lod != code_lod::TEXT || (editing && gv.ex > 0.5f32)) {

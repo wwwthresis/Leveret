@@ -166,6 +166,7 @@ type app = struct {
 	target: str,
 	// Title of the open delete question; the dialog only points at it.
 	del_title: str,
+	grave: grave,
 	// What the project-wide replace looks for and puts instead, kept between its dialogs.
 	rfind: str,
 	rwith: str,
@@ -860,6 +861,16 @@ fn do_replace_project(a: *app) void = {
 	notice(a, if (failed > 0) 1u8 else 0u8, "files", "Replace in project", msg, action::NONE, false);
 };
 
+fn undo_step(a: *app, redo: bool) void = {
+	roll_begin(a);
+	if (redo) {
+		editor::redo(ted(a));
+	} else {
+		editor::undo(ted(a));
+	};
+	roll_step(a);
+};
+
 fn prompt_delete(a: *app) void = {
 	let src = a.u.sel_path;
 	if (len(src) == 0) {
@@ -1225,6 +1236,9 @@ fn list_confirm(a: *app) void = {
 
 // Esc or a click outside: closes the dialog; a theme under preview goes back.
 fn prompt_cancel(a: *app) void = {
+	if (a.u.prompt_kind == action::GRAVE_NOTE) {
+		a.grave.offer = false;
+	};
 	if (a.u.prompt_kind == action::TRUST) {
 		build_trust_pick(a, 2);
 		return;
@@ -1274,6 +1288,13 @@ fn confirm_prompt(a: *app) void = {
 		defer free(repl);
 		ui_close_prompt(&a.u);
 		replace_preview(a, repl);
+		return;
+	};
+	if (kind == action::GRAVE_NOTE) {
+		const reason = strings::dup(ui_prompt_str(&a.u))!;
+		defer free(reason);
+		ui_close_prompt(&a.u);
+		grave_keep(a, reason);
 		return;
 	};
 	// no trimming for a passphrase: spaces can be part of it
@@ -1512,9 +1533,16 @@ fn run_action(a: *app, act: action) void = {
 		git_poke(a);
 		say(a, "Tree refreshed");
 	case action::UNDO =>
-		editor::undo(&cur(a).ed);
+		undo_step(a, false);
 	case action::REDO =>
-		editor::redo(&cur(a).ed);
+		undo_step(a, true);
+	case action::GRAVE_NOTE =>
+		grave_ask(a);
+	case action::GRAVE_ADD =>
+		grave_add_selection(a);
+	case action::GRAVE_OPEN, action::GRAVE_OLDER, action::GRAVE_NEWER, action::GRAVE_COPY,
+			action::GRAVE_FORGET, action::GRAVE_CLOSE, action::GRAVE_BODY =>
+		grave_action(a, act);
 	case action::OPACITY =>
 		cycle_opacity(a);
 	case action::ABOUT =>
@@ -1953,6 +1981,10 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 		a.u.menu = action::NONE;
 		return;
 	};
+	if (k.key == SDLK_ESCAPE && a.grave.open) {
+		a.grave.open = false;
+		return;
+	};
 	const ctrl = (k.mods & KMOD_CTRL) != 0;
 	const shift = (k.mods & KMOD_SHIFT) != 0;
 	if (!a.gv.active) {
@@ -2083,13 +2115,9 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 	} else if (ctrl && is_letter(k.key, SDLK_V)) {
 		paste(ted(a));
 	} else if (ctrl && is_letter(k.key, SDLK_Z)) {
-		if (shift) {
-			editor::redo(ted(a));
-		} else {
-			editor::undo(ted(a));
-		};
+		undo_step(a, shift);
 	} else if (ctrl && is_letter(k.key, SDLK_Y)) {
-		editor::redo(ted(a));
+		undo_step(a, true);
 	} else if (!ctrl && (k.key == SDLK_UP || k.key == SDLK_DOWN)
 			&& view_move_rows(&a.v, &a.ecv, ted(a), if (k.key == SDLK_UP) -1 else 1, shift)) {
 		void;
@@ -2249,6 +2277,7 @@ export fn main() void = {
 		root = "",
 		target = "",
 		del_title = "",
+		grave = grave_new(),
 		rfind = "",
 		rwith = "",
 		th = th,
@@ -2418,7 +2447,7 @@ export fn main() void = {
 					} else if (w.dy < 0.0f32) {
 						zoom_by(&a, -ZOOM_STEP);
 					};
-				} else if (!ui_wheel(&a.u, w.dy, lh)) {
+				} else if (!grave_wheel(&a, w.dy) && !ui_wheel(&a.u, w.dy, lh)) {
 					if (in_other_pane(&a, a.u.mx)) {
 						view_wheel(&a.v2, w.dx, w.dy, lh);
 					} else {
@@ -2703,6 +2732,9 @@ export fn main() void = {
 		if (fw > 0 && !p.animating && (p.wake_ms == 0 || p.wake_ms > fw)) {
 			p.wake_ms = fw;
 		};
+		if (roll_tick(&a) && !p.animating && (p.wake_ms == 0 || p.wake_ms > 200)) {
+			p.wake_ms = 200;
+		};
 		if (tpanel_poll(&a.term)) {
 			p.animating = true;
 		};
@@ -2723,6 +2755,7 @@ export fn main() void = {
 		ui_busy = ui_draw(&a.u, &full, &a.th, a.v.mascot, a.v.mascot_aspect, idle);
 		lsp_draw(&a, &full, &a.th);
 		git_draw(&a, &full, &a.th);
+		grave_draw(&a, &full, &a.th);
 		// After drawing: the hit list of this frame is complete only now.
 		let ck = ui_cursor_kind(&a.u);
 		if (a.gv.active) {
@@ -2750,6 +2783,7 @@ export fn main() void = {
 	free(a.del_title);
 	free(a.rfind);
 	free(a.rwith);
+	grave_finish(&a.grave);
 	lsp_finish(&a.l);
 	git_finish(&a);
 	edit_close(&a, true);
