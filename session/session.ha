@@ -139,6 +139,36 @@ export fn feed_cache() (str | void) = read_state("feed.json");
 
 export fn feed_cache_save(src: str) void = write_state("feed.json", src);
 
+// Rolled back attempts, one file per project.
+export fn graveyard(root: str) str = {
+	const name = graveyard_name(root);
+	defer free(name);
+	match (read_state(name)) {
+	case let src: str =>
+		return src;
+	case void =>
+		return strings::dup("")!;
+	};
+};
+
+export fn graveyard_save(root: str, text: str) void = {
+	const name = graveyard_name(root);
+	defer free(name);
+	write_state(name, text);
+};
+
+fn graveyard_name(root: str) str = fmt::asprintf("graveyard-{:x}", fnv(root))!;
+
+// FNV-1a: only has to spread paths apart
+fn fnv(s: str) u64 = {
+	let h = 0xcbf29ce484222325u64;
+	const b = strings::toutf8(s);
+	for (let i = 0z; i < len(b); i += 1) {
+		h = (h ^ b[i]) * 0x100000001b3u64;
+	};
+	return h;
+};
+
 // Folders allowed to run build commands.
 export fn trusted() str = {
 	match (read_state("trusted")) {
@@ -283,13 +313,7 @@ fn backup_path(path: str) str = {
 	if (len(dir) == 0) {
 		return "";
 	};
-	// FNV-1a: only has to spread paths apart
-	let h = 0xcbf29ce484222325u64;
-	const b = strings::toutf8(path);
-	for (let i = 0z; i < len(b); i += 1) {
-		h = (h ^ b[i]) * 0x100000001b3u64;
-	};
-	return fmt::asprintf("{}/backup/{:x}", dir, h)!;
+	return fmt::asprintf("{}/backup/{:x}", dir, fnv(path))!;
 };
 
 export fn backup_write(path: str, data: []u8) void = {
