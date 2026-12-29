@@ -106,6 +106,9 @@ type action = enum u8 {
 	GRAVE_FORGET,
 	GRAVE_CLOSE,
 	LSP_LIST,
+	PREVIEW,
+	PREVIEW_SIDE,
+	PREVIEW_CHIP,
 	DELETE,
 	REPLACE_PROJECT,
 	REPLACE_WITH,
@@ -171,6 +174,8 @@ const edit_items: [_]item = [
 	item { label = "Find and replace…", hint = "Ctrl+F", act = action::FIND },
 	item { label = "Go to line…", hint = "Ctrl+G", act = action::GOTO_LINE },
 	item { label = "Split editor", hint = "Ctrl+\\", act = action::SPLIT },
+	item { label = "Preview", hint = "Ctrl+Shift+V", act = action::PREVIEW },
+	item { label = "Preview to the side", hint = "", act = action::PREVIEW_SIDE },
 	item { label = "Search in project…", hint = "Ctrl+Shift+F", act = action::SEARCH },
 	item { label = "Replace in project…", hint = "Ctrl+Shift+H", act = action::REPLACE_PROJECT },
 	item { label = "Record as failed attempt…", hint = "", act = action::GRAVE_ADD },
@@ -752,7 +757,7 @@ fn ui_mouse_down(u: *ui, x: f32, y: f32) action = {
 		return action::TREE_ROW;
 	case action::TAB_SELECT, action::TAB_CLOSE, action::OPEN_RECENT,
 			action::GIT_ROW, action::GIT_STAGE_ONE, action::GIT_UNSTAGE_ONE, action::LIST_ROW,
-			action::NOTE_ROW, action::CARD_OPEN, action::CARD_CLOSE =>
+			action::NOTE_ROW, action::CARD_OPEN, action::CARD_CLOSE, action::PREVIEW_CHIP =>
 		u.menu = action::NONE;
 		u.picked = h.arg;
 		return h.act;

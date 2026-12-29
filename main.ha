@@ -167,6 +167,9 @@ type app = struct {
 	// Title of the open delete question; the dialog only points at it.
 	del_title: str,
 	grave: grave,
+	// rendered view of markdown and friends, one per side of the split
+	pv: [2]pvpane,
+	pvf: pvfonts,
 	// What the project-wide replace looks for and puts instead, kept between its dialogs.
 	rfind: str,
 	rwith: str,
@@ -350,6 +353,9 @@ fn set_ui_font(a: *app, retro: bool) void = {
 fn invalidate_views(a: *app) void = {
 	view_invalidate(&a.v);
 	view_invalidate(&a.v2);
+	for (let i = 0z; i < len(a.pv); i += 1) {
+		a.pv[i].built = false;
+	};
 };
 
 // ---- split editor ----
@@ -405,6 +411,7 @@ fn split_toggle(a: *app) void = {
 		a.split = false;
 		if (a.right) {
 			a.right = false;
+			pv_keep_right(a);
 		};
 		view_invalidate(&a.v2);
 		say(a, "Split closed");
@@ -414,9 +421,18 @@ fn split_toggle(a: *app) void = {
 	a.split = true;
 	a.other = a.active;
 	a.right = false;
+	a.pv[1].on = false;
 	view_reset(&a.v2);
 	view_set_lang(&a.v2, cur(a).path);
 	swap_panes(a);
+};
+
+// The split closed while the right pane had the focus: its preview moves to the only pane.
+fn pv_keep_right(a: *app) void = {
+	const t = a.pv[0];
+	a.pv[0] = a.pv[1];
+	a.pv[1] = t;
+	a.pv[1].on = false;
 };
 
 // The pointer is on the scrollbar or the minimap of either pane (they are not text).
@@ -424,12 +440,13 @@ fn over_bars(a: *app) bool = {
 	if (ui_modal(&a.u) || cur(a).pic != null) {
 		return false;
 	};
-	if (a.v.drag != 0 || bars_hit(&a.v, &a.ecv, a.u.mx, a.u.my) != 0) {
+	if (a.v.drag != 0 || (!previewing(a) && bars_hit(&a.v, &a.ecv, a.u.mx, a.u.my) != 0)) {
 		return true;
 	};
 	if (split_live(a)) {
 		const ocv = pane_canvas(a, !a.right);
-		return bars_hit(&a.v2, &ocv, a.u.mx, a.u.my) != 0;
+		return !pv_shows(a, 1 - pv_side(a), &a.docs[a.other])
+			&& bars_hit(&a.v2, &ocv, a.u.mx, a.u.my) != 0;
 	};
 	return false;
 };
@@ -508,6 +525,7 @@ fn close_tab(a: *app, i: size) void = {
 	delete(a.docs[i]);
 	if (a.split) {
 		if (a.other == i) {
+			if (a.right) pv_keep_right(a);
 			a.split = false;
 			a.right = false;
 		} else if (a.other > i) {
@@ -1561,6 +1579,12 @@ fn run_action(a: *app, act: action) void = {
 		open_quick(a);
 	case action::SPLIT =>
 		split_toggle(a);
+	case action::PREVIEW =>
+		pv_toggle(a);
+	case action::PREVIEW_SIDE =>
+		pv_beside(a);
+	case action::PREVIEW_CHIP =>
+		pv_chip_pick(a, a.u.picked);
 	case action::SEARCH =>
 		ui_open_prompt(&a.u, action::SEARCH, "Search in project",
 			"Case is ignored unless the text has capitals", "");
@@ -1794,6 +1818,10 @@ fn editor_click(a: *app, x: f32, y: f32, clicks: u8) void = {
 		return;
 	case null => void;
 	};
+	if (previewing(a)) {
+		pv_click(a, y, clicks);
+		return;
+	};
 	const pos = view_hit(&a.v, &a.ecv, &cur(a).ed, x, y);
 	lsp_comp_close(a);
 	lsp_hover_clear(a);
@@ -1991,6 +2019,25 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 	};
 	const ctrl = (k.mods & KMOD_CTRL) != 0;
 	const shift = (k.mods & KMOD_SHIFT) != 0;
+	if (ctrl && shift && is_letter(k.key, SDLK_V)) {
+		pv_toggle(a);
+		return;
+	};
+	if (previewing(a)) {
+		if (pv_key(a, k)) {
+			return;
+		};
+		// the text is hidden: nothing may edit it
+		const edits = ctrl && (is_letter(k.key, SDLK_Z) || is_letter(k.key, SDLK_Y)
+			|| (!shift && (is_letter(k.key, SDLK_X) || is_letter(k.key, SDLK_V) || is_letter(k.key, SDLK_D)
+				|| is_letter(k.key, SDLK_H) || is_letter(k.key, SDLK_A) || is_letter(k.key, SDLK_G)
+				|| is_letter(k.key, SDLK_F)))
+			|| k.key == SDLK_SLASH || k.key == SDLK_SPACE || k.key == SDLK_RETURN
+			|| k.key == SDLK_BACKSPACE || k.key == SDLK_DELETE);
+		if (edits || (!ctrl && k.key != SDLK_F1 && k.key != SDLK_F2 && k.key != SDLK_F6)) {
+			return;
+		};
+	};
 	if (!a.gv.active) {
 		if (git_key(a, k)) {
 			return;
@@ -2282,6 +2329,8 @@ export fn main() void = {
 		target = "",
 		del_title = "",
 		grave = grave_new(),
+		pv = [pv_new(), pv_new()],
+		pvf = pvfonts { faces = [null...], pt = 0.0 },
 		rfind = "",
 		rwith = "",
 		th = th,
@@ -2451,7 +2500,7 @@ export fn main() void = {
 					} else if (w.dy < 0.0f32) {
 						zoom_by(&a, -ZOOM_STEP);
 					};
-				} else if (!grave_wheel(&a, w.dy) && !ui_wheel(&a.u, w.dy, lh)) {
+				} else if (!grave_wheel(&a, w.dy) && !ui_wheel(&a.u, w.dy, lh) && !pv_wheel(&a, a.u.mx, w.dy)) {
 					if (in_other_pane(&a, a.u.mx)) {
 						view_wheel(&a.v2, w.dx, w.dy, lh);
 					} else {
@@ -2464,7 +2513,8 @@ export fn main() void = {
 				if (m.kind == 0) {
 					ui_mouse_move(&a.u, mxp, myp, a.scale, cw: f32);
 					if (!a.gv.active && !ui_modal(&a.u) && !a.dragging_text && mxp > a.u.sb_cur
-							&& !in_panel(&a.term, mxp, myp) && !in_bpanel(&a.bp, mxp, myp) && a.u.menu == action::NONE) {
+							&& !in_panel(&a.term, mxp, myp) && !in_bpanel(&a.bp, mxp, myp) && a.u.menu == action::NONE
+							&& !(pv_at(&a, mxp) is size)) {
 						lsp_hover_move(&a, mxp, myp);
 					} else {
 						lsp_hover_clear(&a);
@@ -2508,7 +2558,7 @@ export fn main() void = {
 							if (in_other_pane(&a, mxp)) {
 								swap_panes(&a);
 								editor_click(&a, mxp, myp, m.clicks);
-							} else if (cur(&a).pic != null || !bars_down(&a.v, &a.ecv, &cur(&a).ed, mxp, myp)) {
+							} else if (cur(&a).pic != null || previewing(&a) || !bars_down(&a.v, &a.ecv, &cur(&a).ed, mxp, myp)) {
 								editor_click(&a, mxp, myp, m.clicks);
 							};
 						};
@@ -2544,8 +2594,8 @@ export fn main() void = {
 					};
 				} else if (a.term.open && a.term.focus) {
 					tpanel_text(&a.term, t.text);
-				} else if (cur(&a).pic != null && !a.gv.active) {
-					// nothing to type into on a picture
+				} else if ((cur(&a).pic != null || previewing(&a)) && !a.gv.active) {
+					// nothing to type into on a picture or a preview
 					void;
 				} else if (!a.u.about && (!a.gv.active || a.gv.editing)) {
 					lsp_hover_clear(&a);
@@ -2706,12 +2756,16 @@ export fn main() void = {
 			pic_draw(&a, cur(&a).pic as *picview);
 			p = pace { animating = false, wake_ms = 0 };
 		} else {
-			p = view_frame(&a.v, &a.ecv, &cur(&a).ed, &a.th, now_ns, idle);
+			p = if (previewing(&a)) pv_frame(&a, pv_side(&a), &a.ecv, cur(&a), dt)
+				else view_frame(&a.v, &a.ecv, &cur(&a).ed, &a.th, now_ns, idle);
 			if (split_live(&a)) {
 				let ocv = pane_canvas(&a, !a.right);
-				const q = view_frame(&a.v2, &ocv, &a.docs[a.other].ed, &a.th, now_ns, idle);
-				// the pane without focus is dimmed a little, the divider is a thin line
-				fill(ren, ocv.ox, ocv.oy, ocv.w, ocv.h, a.th.bg, 0.3f32);
+				const rendered = pv_shows(&a, 1 - pv_side(&a), &a.docs[a.other]);
+				const q = if (rendered) pv_frame(&a, 1 - pv_side(&a), &ocv, &a.docs[a.other], dt)
+					else view_frame(&a.v2, &ocv, &a.docs[a.other].ed, &a.th, now_ns, idle);
+				// the pane without focus is dimmed a little, the divider is a thin line.
+				// A preview is there to be read, so it stays bright.
+				if (!rendered) fill(ren, ocv.ox, ocv.oy, ocv.w, ocv.h, a.th.bg, 0.3f32);
 				const mid = if (a.right) ocv.ox + ocv.w else a.ecv.ox + a.ecv.w;
 				fill(ren, mid, ecv.oy, 2.0f32 * a.scale, ecv.h, mix(a.th.bg, a.th.fg, 0.25f32), 1.0f32);
 				p.animating = p.animating || q.animating;
@@ -2722,7 +2776,7 @@ export fn main() void = {
 			if (a.greet.sticky && (len(a.docs) > 1 || len(cur(&a).path) > 0 || cur(&a).ed.buf.length > 0)) {
 				greet_dismiss(&a.greet);
 			};
-			if (!a.th.retro && greet_draw(&a.greet, &a.u, &a.ecv, &a.th)) {
+			if (!a.th.retro && !previewing(&a) && greet_draw(&a.greet, &a.u, &a.ecv, &a.th)) {
 				p.animating = true;
 			};
 		};
@@ -2757,14 +2811,19 @@ export fn main() void = {
 			};
 		};
 		ui_busy = ui_draw(&a.u, &full, &a.th, a.v.mascot, a.v.mascot_aspect, idle);
-		lsp_draw(&a, &full, &a.th);
-		git_draw(&a, &full, &a.th);
-		grave_draw(&a, &full, &a.th);
+		if (!previewing(&a)) {
+			lsp_draw(&a, &full, &a.th);
+			git_draw(&a, &full, &a.th);
+		};
+		pv_draw_chips(&a, &full, &a.th);
+		if (!previewing(&a)) {
+			grave_draw(&a, &full, &a.th);
+		};
 		// After drawing: the hit list of this frame is complete only now.
 		let ck = ui_cursor_kind(&a.u);
 		if (a.gv.active) {
 			ck = graph_cursor(&a, ck);
-		} else if (ck == CURSOR_TEXT && over_bars(&a)) {
+		} else if (ck == CURSOR_TEXT && (over_bars(&a) || pv_at(&a, a.u.mx) is size)) {
 			ck = CURSOR_DEFAULT;
 		};
 		apply_cursor(&a, ck);
@@ -2796,6 +2855,7 @@ export fn main() void = {
 	ui_finish(&a.u);
 	view_finish(&a.v);
 	view_finish(&a.v2);
+	pv_finish(&a);
 	close_font(a.efont);
 	close_font(a.font);
 	for (let i = 0z; i < len(a.docs); i += 1) {

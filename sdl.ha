@@ -140,6 +140,7 @@ type vertex = struct {
 @symbol("SDL_CreateTextureFromSurface") fn sdl_create_texture_from_surface(ren: *opaque, surf: *opaque) nullable *opaque;
 @symbol("SDL_DestroyTexture") fn sdl_destroy_texture(tex: *opaque) void;
 @symbol("SDL_DestroySurface") fn sdl_destroy_surface(surf: *opaque) void;
+@symbol("SDL_CloseIO") fn sdl_close_io(io: *opaque) bool;
 @symbol("SDL_GetTextureSize") fn sdl_get_texture_size(tex: *opaque, w: *f32, h: *f32) bool;
 @symbol("SDL_SetTextureColorMod") fn sdl_set_texture_color_mod(tex: *opaque, r: u8, g: u8, b: u8) bool;
 @symbol("SDL_SetTextureAlphaMod") fn sdl_set_texture_alpha_mod(tex: *opaque, alpha: u8) bool;
