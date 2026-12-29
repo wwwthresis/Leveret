@@ -85,6 +85,7 @@ Folders and files are a poor map of how code really fits together.
 ## Features
 
 - **Editor.** Tabs, split panes, fuzzy quick open, search in project, syntax highlighting for about twenty languages, scrollbar and minimap.
+- **Preview.** Markdown, CSV, JSON and SVG shown as they are meant to be read, beside the text if you like.
 - **Code graph.** `Ctrl+Shift+G` turns the project into a map of folders, files and cards, with neighbourhood focus, filters and editing right inside a card.
 - **Build panel.** `Ctrl+Shift+B` runs your build; compiler errors are underlined in the code, marked in the gutter and one click away.
 - **Terminal.** A real shell on a pseudo-terminal under the editor.

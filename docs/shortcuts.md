@@ -17,6 +17,7 @@
 | Duplicate line | `Ctrl+D` |
 | Move lines | `Alt+Up` / `Alt+Down` |
 | Toggle line wrap | `Alt+Z` |
+| Preview (Markdown, CSV, JSON, SVG) | `Ctrl+Shift+V` |
 | Indent / dedent | `Tab` / `Shift+Tab` |
 | Text zoom | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Rename file | `F2` |

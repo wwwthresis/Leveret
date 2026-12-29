@@ -26,6 +26,16 @@
 - Pictures (PNG, JPEG, GIF, BMP, WebP, QOI, TGA, ICO) open as an image tab, not as text: wheel to zoom,
   drag to move, `0` fit, `1` 100%, double click toggles.
 
+## Preview
+`Ctrl+Shift+V`, or the **Preview** button in the corner of the editor, shows the file the way it is meant to be read. **Edit > Preview to the side** keeps the text on the left and the result on the right: it follows what you type and where the cursor is.
+
+- **Markdown**: headings, lists and task boxes, quotes, tables, highlighted code blocks, pictures from the project, and the little HTML that READMEs use.
+- **CSV and TSV**: a table with the first row as its header (500 rows at most).
+- **JSON**: indented and colored, even when the file is one long line. The file is not changed.
+- **SVG**: the picture.
+
+Nothing is downloaded: a remote picture shows as its alt text, and links are not opened. Files over 512 KB are not previewed. Double-click a place in the preview to edit it. The text is set in Noto Sans or DejaVu Sans when installed (`noto-fonts` on Arch).
+
 ## Attempt graveyard
 Roll a piece of a function back (undo a few lines, or **Revert** a git block) and a card asks why it did not work. One line is enough, it may be left empty, and closing the card skips the whole thing.
 
