@@ -27,7 +27,7 @@ The editing core and the graph model do not depend on SDL, so they can be tested
 
 ```sh
 for m in buffer editor graph syntax search config session json intel theme fuzzy project anim news git wrap trust atomic graveyard preview; do hare test ./$m; done
-hare test -lc ./term ./lsp ./builder   # libc for the pty and pipes
+for m in term lsp builder; do hare test -lc ./$m; done   # libc for the pty and pipes
 ```
 
 ## Limits of the graph
