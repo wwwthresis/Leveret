@@ -26,6 +26,14 @@
 - Pictures (PNG, JPEG, GIF, BMP, WebP, QOI, TGA, ICO) open as an image tab, not as text: wheel to zoom,
   drag to move, `0` fit, `1` 100%, double click toggles.
 
+## Attempt graveyard
+Roll a piece of a function back (undo a few lines, or **Revert** a git block) and a card asks why it did not work. One line is enough, it may be left empty, and closing the card skips the whole thing.
+
+- The function is then marked: a "Tried before" chip at the top of the editor, and a dot with "tried" on its card in the graph.
+- The chip opens the reason next to the code as it was, with the older attempts, **Copy** and **Forget**.
+- **Edit > Record as failed attempt…** records the selection by hand, before you delete it.
+- Records live in `~/.local/state/leveret/`, not in the project, so they are never committed. Only functions are tracked, and renaming a function or its file leaves its records behind.
+
 ## Code graph
 Press **Ctrl+Shift+G** (or the **Graph** button) to turn the project into a map.
 
@@ -87,6 +95,8 @@ Leveret speaks LSP to whatever server is installed; nothing is bundled.
 
 Servers are looked up on `PATH`: rust-analyzer, pyright-langserver (or pylsp), gopls, clangd,
 typescript-language-server, lua-language-server, zls. Hare files get hover, go to definition and completion from a built-in analyzer, no server needed. Override or disable one in the config:
+
+**Project > Language servers…** lists every language with its server marked installed or not found. `Enter` on a missing one opens the terminal and types the package manager's command (`sudo pacman -S gopls`, `apt` and `dnf` likewise) without running it: you read it and press `Enter` yourself. Leveret downloads nothing and never sees the sudo password. Where a distribution has no package we know of, the row has no command.
 
 ```ini
 lsp = on

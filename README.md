@@ -89,7 +89,8 @@ Folders and files are a poor map of how code really fits together.
 - **Build panel.** `Ctrl+Shift+B` runs your build; compiler errors are underlined in the code, marked in the gutter and one click away.
 - **Terminal.** A real shell on a pseudo-terminal under the editor.
 - **Git.** Gutter marks, peek, blame, a Git tab with staging and commits, no plugin.
-- **Language servers.** Diagnostics, hover, completion and go to definition for whatever server is installed; Hare has a built-in analyzer.
+- **Language servers.** Diagnostics, hover, completion and go to definition for whatever server is installed; Hare has a built-in analyzer. A menu shows which servers are installed and types the install command for you to run.
+- **Attempt graveyard.** Roll code back, note why in one line, and see it (with the old code) the next time you open that function.
 - **Notifications.** A bell with a log of saves, commits and builds, and an optional news feed.
 - **Themes.** Built-in themes and your own theme files, including an old-desktop `retro` look.
 

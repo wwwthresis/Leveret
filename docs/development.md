@@ -26,7 +26,7 @@ packaging/, tools/        desktop file, PKGBUILD, icon generator
 The editing core and the graph model do not depend on SDL, so they can be tested on their own:
 
 ```sh
-for m in buffer editor graph syntax search config session json intel theme fuzzy project anim news git; do hare test ./$m; done
+for m in buffer editor graph syntax search config session json intel theme fuzzy project anim news git wrap trust atomic graveyard; do hare test ./$m; done
 hare test -lc ./term ./lsp ./builder   # libc for the pty and pipes
 ```
 
