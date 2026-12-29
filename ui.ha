@@ -1801,7 +1801,10 @@ fn draw_prompt(u: *ui, cv: *canvas, th: *theme::theme, idle_ms: u64) void = {
 	// Click on the dimming cancels input, click on the window itself does nothing.
 	add_hit(u, action::PROMPT_CANCEL, 0, 0.0, 0.0, cv.w, cv.h);
 
-	let bw = 580.0f32 * s;
+	// server rows carry a whole command line
+	let bw = (if (u.prompt_kind == action::LSP_LIST) 780.0f32 else 580.0f32) * s;
+	const hinted = u.list_on && len(u.prompt_hint) > 0;
+	const hint_h = if (hinted) cv.lh * 1.3f32 else 0.0f32;
 	if (bw > cv.w - 40.0f32 * s) {
 		bw = cv.w - 40.0f32 * s;
 	};
@@ -1813,7 +1816,7 @@ fn draw_prompt(u: *ui, cv: *canvas, th: *theme::theme, idle_ms: u64) void = {
 			rows = 1;
 		};
 	};
-	const bh = if (u.list_on) 104.0f32 * s + (rows: f32) * rowh
+	const bh = if (u.list_on) 104.0f32 * s + hint_h + (rows: f32) * rowh
 		else 70.0f32 * s + cv.lh * 3.4f32;
 	const bx = (cv.w - bw) / 2.0f32;
 	const by = cv.h * (if (u.list_on) 0.16f32 else 0.28f32) + (1.0f32 - k) * 16.0f32 * s;
@@ -1874,7 +1877,10 @@ fn draw_prompt(u: *ui, cv: *canvas, th: *theme::theme, idle_ms: u64) void = {
 
 	const dim = mix(th.fg, th.bg, 0.4f32);
 	if (u.list_on) {
-		draw_list(u, cv, th, bx, fy + fh + 8.0f32 * s, bw, rowh, rows, k);
+		if (hinted) {
+			draw_text(u, cv, u.prompt_hint, bx + 22.0f32 * s, fy + fh + 8.0f32 * s, dim, k);
+		};
+		draw_list(u, cv, th, bx, fy + fh + 8.0f32 * s + hint_h, bw, rowh, rows, k);
 		return;
 	};
 	draw_text(u, cv, u.prompt_hint, bx + 22.0f32 * s, fy + fh + 10.0f32 * s, dim, k);
@@ -1905,8 +1911,8 @@ fn draw_list(u: *ui, cv: *canvas, th: *theme::theme, bx: f32, y0: f32, bw: f32, 
 			fill(cv.ren, bx + 8.0f32 * s, y, bw - 16.0f32 * s, rowh, th.accent, 0.12f32 * k);
 		};
 		const ty = y + (rowh - cv.lh) / 2.0f32;
-		// search results are whole lines, not paths
-		const plain = u.prompt_kind == action::SEARCH_HIT;
+		// search results and server rows are whole lines, not paths
+		const plain = u.prompt_kind == action::SEARCH_HIT || u.prompt_kind == action::LSP_LIST;
 		const name = if (plain) item else paths::basename(item);
 		const nw = draw_text(u, cv, name, bx + 22.0f32 * s, ty, th.fg, k);
 		if (!plain && strings::contains(item, "/")) {

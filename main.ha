@@ -1217,6 +1217,8 @@ fn list_confirm(a: *app) void = {
 		if (at == 0) {
 			do_replace_project(a);
 		};
+	case action::LSP_LIST =>
+		server_pick(a, at);
 	case action::QUICK_OPEN =>
 		const full = paths::resolve(a.root, pick);
 		defer free(full);
@@ -1488,6 +1490,8 @@ fn run_action(a: *app, act: action) void = {
 			a.u.tree_scroll_cur = 0.0f32;
 		};
 	case action::GIT_MSG => void;
+	case action::LSP_LIST =>
+		open_server_list(a);
 	case action::GIT_COMMIT, action::GIT_ROW, action::GIT_STAGE_ONE, action::GIT_UNSTAGE_ONE,
 			action::GIT_STAGE_ALL, action::GIT_UNSTAGE_ALL =>
 		git_panel_action(a, act);

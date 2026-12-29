@@ -52,6 +52,10 @@ type lstate = struct {
 	comp_cur: size,
 
 	jump_token: u64,
+
+	// language whose server is being installed in the terminal, "" when none
+	wanted: str,
+	wanted_at: u64,
 };
 
 fn lsp_new() lstate = lstate {
@@ -81,6 +85,8 @@ fn lsp_new() lstate = lstate {
 	comp_anchor = 0,
 	comp_cur = 0,
 	jump_token = 0,
+	wanted = "",
+	wanted_at = 0,
 };
 
 fn lsp_configure(l: *lstate, cfg: *config::config) void = {
@@ -241,6 +247,14 @@ fn lsp_tick(a: *app) bool = {
 	};
 	const d = cur(a);
 	const now = sdl_get_ticks();
+
+	if (len(l.wanted) > 0 && now - l.wanted_at >= 2000) {
+		l.wanted_at = now;
+		if (len(lsp::installed(l.wanted, server_override(l, l.wanted))) > 0) {
+			l.wanted = "";
+			lsp_retry(l);
+		};
+	};
 
 	match (lsp_for_doc(a)) {
 	case let c: *lclient =>
@@ -881,4 +895,73 @@ fn lsp_draw(a: *app, cv: *canvas, th: *theme::theme) void = {
 		free(hs);
 	};
 	draw_popup(a, cv, th, lines, l.hov_px, l.hov_py + 20.0f32 * s, len(l.hov_diag) > 0);
+};
+
+// ---- installing servers ----
+
+fn server_override(l: *lstate, lang: str) str = {
+	let cmd = "";
+	for (let o .. l.overrides) if (o.lang == lang) cmd = o.cmd;
+	return cmd;
+};
+
+// "lsp.rust =" with nothing after it
+fn server_off(l: *lstate, lang: str) bool = {
+	for (let o .. l.overrides) if (o.lang == lang && len(o.cmd) == 0) return true;
+	return false;
+};
+
+// Forget which servers were missing, one may have been installed since.
+fn lsp_retry(l: *lstate) void = {
+	for (let s .. l.skip) free(s);
+	delete(l.skip[..]);
+};
+
+fn open_server_list(a: *app) void = {
+	const l = &a.l;
+	lsp_retry(l);
+	const distro = lsp::detect_distro();
+	let items: []str = [];
+	for (let e .. lsp::LANGUAGES) {
+		const found = lsp::installed(e.id, server_override(l, e.id));
+		const cmd = lsp::install_command(e.id, distro);
+		if (server_off(l, e.id)) {
+			append(items, server_row(e.name, "off", "by the config"))!;
+		} else if (len(found) > 0) {
+			append(items, server_row(e.name, "installed", found))!;
+		} else {
+			append(items, server_row(e.name, "not found", cmd))!;
+		};
+	};
+	append(items, server_row("Hare", "installed", "built in"))!;
+	ui_open_list(&a.u, action::LSP_LIST, "Language servers",
+		"Enter types the install command; you run it", items);
+};
+
+fn server_row(name: str, state: str, detail: str) str = {
+	const spaces = "           ";
+	return fmt::asprintf("{}{}{}{}{}", name, strings::sub(spaces, 0, 9 - len(name)),
+		state, strings::sub(spaces, 0, 11 - len(state)), detail)!;
+};
+
+fn server_pick(a: *app, at: size) void = {
+	const l = &a.l;
+	if (at >= len(lsp::LANGUAGES)) return; // the Hare row
+	const e = lsp::LANGUAGES[at];
+	if (server_off(l, e.id)) {
+		say(a, "Turned off by an lsp. line in the config");
+		return;
+	};
+	if (len(lsp::installed(e.id, server_override(l, e.id))) > 0) {
+		say(a, "Already installed");
+		return;
+	};
+	const cmd = lsp::install_command(e.id, lsp::detect_distro());
+	if (len(cmd) == 0) {
+		say(a, "No package known for this system, see the server's site");
+		return;
+	};
+	l.wanted = e.id;
+	l.wanted_at = sdl_get_ticks();
+	tpanel_type(a, cmd);
 };

@@ -20,6 +20,7 @@ type winsize = struct {
 @symbol("waitpid") fn waitpid(pid: int, status: *int, options: int) int;
 @symbol("kill") fn kill(pid: int, sig: int) int;
 @symbol("close") fn c_close(fd: int) int;
+@symbol("tcgetpgrp") fn tcgetpgrp(fd: int) int;
 @symbol("__errno_location") fn errno_loc() *int;
 
 // libc is used directly: rt's syscall wrappers differ between Hare builds.
@@ -123,6 +124,15 @@ export fn write(p: *pty, data: []u8) void = {
 export fn resize_pty(p: *pty, cols: u16, rows: u16) void = {
 	let ws = winsize { rows = rows, cols = cols, xpixel = 0, ypixel = 0 };
 	ioctl(p.fd, TIOCSWINSZ, &ws);
+};
+
+// Some program has the terminal, not the shell at its prompt.
+export fn busy(p: *pty) bool = {
+	if (p.dead) {
+		return false;
+	};
+	const fg = tcgetpgrp(p.fd);
+	return fg > 0 && fg != p.pid;
 };
 
 // True while the child runs; reaps it once it has exited.

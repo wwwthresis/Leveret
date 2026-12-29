@@ -53,6 +53,9 @@ type tpanel = struct {
 	fast_until: u64,
 	// The shell ended; the panel says so until it is reopened.
 	exited: bool,
+	// a command to put on the prompt once the shell is ready, never followed by Enter
+	pending: str,
+	pending_due: u64,
 };
 
 fn tpanel_new() tpanel = tpanel {
@@ -64,6 +67,7 @@ fn tpanel_new() tpanel = tpanel {
 	x = 0.0, y = 0.0, w = 0.0, h = 0.0,
 	sel = false, sel_ar = 0, sel_ac = 0, sel_br = 0, sel_bc = 0,
 	selecting = false, resizing = false, fast_until = 0, exited = false,
+	pending = "", pending_due = 0,
 };
 
 fn tpanel_finish(t: *tpanel) void = {
@@ -78,6 +82,7 @@ fn tpanel_finish(t: *tpanel) void = {
 	};
 	atlas_clear(t);
 	free(t.atlas);
+	pending_drop(t);
 };
 
 fn atlas_clear(t: *tpanel) void = {
@@ -168,6 +173,18 @@ fn tpanel_poll(t: *tpanel) bool = {
 		got = true;
 		term::feed(s, buf[..n]);
 	};
+	if (len(t.pending) > 0) {
+		// wait until a starting shell has printed its prompt and gone quiet
+		const now = sdl_get_ticks();
+		if (got) {
+			t.pending_due = now + 300;
+		} else if (t.pending_due != 0 && now >= t.pending_due && !term::busy(&t.pty)) {
+			// Ctrl+E Ctrl+U: never glue the command to a half-typed line
+			term_send(t, [0x05, 0x15]);
+			term_send(t, strings::toutf8(t.pending));
+			pending_drop(t);
+		};
+	};
 	if (len(s.reply) > 0) {
 		term::write(&t.pty, s.reply);
 		delete(s.reply[..]);
@@ -193,6 +210,33 @@ fn term_send(t: *tpanel, data: []u8) void = {
 		s.view = 0;
 	case null => void;
 	};
+};
+
+fn pending_drop(t: *tpanel) void = {
+	if (len(t.pending) > 0) {
+		free(t.pending);
+		t.pending = "";
+	};
+};
+
+// Puts cmd on the shell prompt and leaves it there for the user to read and run.
+fn tpanel_type(a: *app, cmd: str) void = {
+	const t = &a.term;
+	t.open = true;
+	t.focus = true;
+	const fresh = !t.running;
+	if (fresh) {
+		tpanel_start(a);
+		if (!t.running) {
+			return;
+		};
+	} else if (term::busy(&t.pty)) {
+		say(a, "The terminal is busy: finish what runs there first");
+		return;
+	};
+	pending_drop(t);
+	t.pending = strings::dup(cmd)!;
+	t.pending_due = if (fresh) 0u64 else sdl_get_ticks();
 };
 
 // ---- opening and layout ----
