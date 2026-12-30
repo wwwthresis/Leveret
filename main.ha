@@ -2693,6 +2693,8 @@ export fn main() void = {
 		a.u.col = column_of(&cur(&a).ed);
 		const lsp_wait = lsp_tick(&a) || build_tick(&a) || feed_tick(&a);
 		const git_wait = git_tick(&a);
+		const index_wake = index_tick(&a);
+		const verify_wake = verify_tick(&a);
 
 		sdl_get_current_render_output_size(ren, &cw, &ch);
 		const now_ns = sdl_get_ticks_ns();
@@ -2784,6 +2786,11 @@ export fn main() void = {
 			const lim: u32 = if (lsp_wait || git_wait) 50 else 120;
 			if (p.wake_ms == 0 || p.wake_ms > lim) {
 				p.wake_ms = lim;
+			};
+		};
+		for (let w .. [index_wake, verify_wake]) {
+			if (w > 0 && !p.animating && (p.wake_ms == 0 || p.wake_ms > w)) {
+				p.wake_ms = w;
 			};
 		};
 		const fw = feed_wake(&a);

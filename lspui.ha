@@ -268,6 +268,7 @@ fn lsp_tick(a: *app) bool = {
 				};
 			};
 		case void =>
+			verify_release(a, d.path);
 			const text = buffer::to_bytes(&d.ed.buf);
 			defer free(text);
 			lsp::open(&c.c, d.path, text);
@@ -299,6 +300,7 @@ fn lsp_tick(a: *app) bool = {
 		free(evs);
 		if (c.c.dead) {
 			say(a, fmt::asprintf("{} stopped", c.c.name)!);
+			if (a.gv.vf.temp_lang == c.lang) verify_forget(&a.gv.vf);
 			append(l.skip, strings::dup(c.lang)!)!;
 			lsp::stop(&c.c);
 			lsp::finish(&c.c);
@@ -354,6 +356,8 @@ fn lsp_event(a: *app, e: lsp::event) void = {
 		} else {
 			lsp::finish_event(c);
 		};
+	case let r: lsp::references =>
+		verify_answer(a, r);
 	case let n: lsp::nothing =>
 		if (n.token == l.jump_token) say(a, "No definition found");
 	};

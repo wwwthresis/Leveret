@@ -67,9 +67,13 @@ export type completion = struct { token: u64, items: []item };
 // the server answered "nothing here"
 export type nothing = struct { token: u64 };
 
-export type event = (diagnostics | hover | location | completion | nothing);
+export type place = struct { path: str, line: uint };
+// Empty places: the server does not know the symbol, or could not answer.
+export type references = struct { token: u64, places: []place };
 
-export type kind = enum u8 { INIT, HOVER, DEFINITION, COMPLETION, SHUTDOWN };
+export type event = (diagnostics | hover | location | completion | references | nothing);
+
+export type kind = enum u8 { INIT, HOVER, DEFINITION, COMPLETION, REFERENCES, SHUTDOWN };
 export type pending = struct { id: i64, kind: kind, token: u64 };
 
 export type client = struct {
@@ -394,6 +398,9 @@ export fn finish_event(e: event) void = {
 			free(i.sort);
 		};
 		free(c.items);
+	case let r: references =>
+		for (let p .. r.places) free(p.path);
+		free(r.places);
 	case nothing => void;
 	};
 };
@@ -566,6 +573,17 @@ export fn completion_at(c: *client, path: str, line: uint, col: uint, token: u64
 	let p = at_params(path, line, col);
 	defer free(p);
 	request(c, kind::COMPLETION, "textDocument/completion", p, token, false);
+};
+
+// Every use of the symbol at this position, the declaration included.
+export fn references_at(c: *client, path: str, line: uint, col: uint, token: u64) void = {
+	const at = at_params(path, line, col);
+	defer free(at);
+	// splice the context in before the closing brace
+	const head = strings::fromutf8_unsafe(strings::toutf8(at)[..len(strings::toutf8(at)) - 1]);
+	const full = fmt::asprintf(`{},"context":{{"includeDeclaration":true}}}}`, head)!;
+	defer free(full);
+	request(c, kind::REFERENCES, "textDocument/references", full, token, false);
 };
 
 // ---- receiving ----
@@ -782,6 +800,25 @@ fn answer(c: *client, p: pending, result: json::value) void = {
 		case =>
 			append(c.events, nothing { token = p.token })!;
 		};
+	case kind::REFERENCES =>
+		let places: []place = [];
+		match (json::as_array(result)) {
+		case let a: []json::value =>
+			for (let loc .. a) {
+				const uri = match (json::as_str(json::get(loc, "uri"))) {
+				case let u: str => yield u;
+				case => continue;
+				};
+				match (uri_to_path(uri)) {
+				case let path: str =>
+					const start = json::get(json::get(loc, "range"), "start");
+					append(places, place { path = path, line = num(json::get(start, "line")) })!;
+				case => void;
+				};
+			};
+		case => void;
+		};
+		append(c.events, references { token = p.token, places = places })!;
 	case kind::COMPLETION =>
 		let list: []json::value = [];
 		match (json::as_array(result)) {

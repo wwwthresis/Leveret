@@ -244,6 +244,8 @@ type ui = struct {
 	tree_scroll_cur: f32,
 	tr: tree::tree,
 	has_tree: bool,
+	// bumped whenever files may have appeared or gone
+	tree_gen: u64,
 	sel_path: str,
 	picked: size,
 	// Graph mode is on (the toolbar button is lit).
@@ -357,6 +359,7 @@ fn ui_new() ui = {
 		tree_scroll_cur = 0.0,
 		tr = tree::tree { root = "", entries = [], opened = [] },
 		has_tree = false,
+		tree_gen = 0,
 		sel_path = "",
 		picked = 0,
 		icons = null,
@@ -473,6 +476,7 @@ fn ui_set_project(u: *ui, root: str) void = {
 };
 
 fn ui_refresh(u: *ui) void = {
+	u.tree_gen += 1;
 	if (u.has_tree) {
 		tree::rescan(&u.tr);
 	};

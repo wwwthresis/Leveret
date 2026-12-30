@@ -6,20 +6,17 @@ use buffer;
 use bytes;
 use editor;
 use fmt;
-use fs;
 use graph;
+use indexer;
 use math;
 use os;
 use paths;
-use sort;
 use strings;
 use syntax;
 use theme;
 use types::c;
 
 def NLINES: size = 7;
-def MAX_FILES: size = 4000;
-def MAX_FILE_BYTES: size = 400000;
 def MIN_ZOOM: f32 = 0.02f32;
 def MAX_ZOOM: f32 = 2.5f32;
 def ROW_SLOTS: size = 4096;
@@ -136,7 +133,14 @@ type frame = struct {
 type gview = struct {
 	active: bool,
 	built: bool,
+	// the user has seen it, so it is no longer replaced without asking
+	shown: bool,
 	g: graph::graph,
+	// indexing in progress, and the root it was last started for
+	job: nullable *indexer::job,
+	asked: str,
+	seen_gen: u64,
+	vf: verify,
 	cards: []card,
 	root: str,
 
@@ -227,7 +231,12 @@ fn gview_new(font: *opaque, scale: f32) gview = {
 	return gview {
 		active = false,
 		built = false,
+		shown = false,
 		g = graph::new(),
+		job = null,
+		asked = "",
+		seen_gen = 0,
+		vf = verify_new(),
 		cards = [],
 		root = "",
 		cx = 0.0f32,
@@ -309,6 +318,9 @@ fn free_cards(gv: *gview) void = {
 };
 
 fn gview_finish(gv: *gview) void = {
+	index_cancel(gv);
+	drop(gv.asked);
+	verify_finish(&gv.vf);
 	free_cards(gv);
 	free(gv.cards);
 	graph::finish(&gv.g);
@@ -344,87 +356,6 @@ fn gview_finish(gv: *gview) void = {
 };
 
 // ---- building the graph ----
-
-fn supported(path: str) bool = {
-	switch (syntax::name(syntax::detect(path))) {
-	case "Hare", "Rust", "Go", "Python", "JavaScript", "TypeScript", "C", "C++", "Java", "Lua", "Shell" =>
-		return true;
-	case =>
-		return false;
-	};
-};
-
-fn skip_dir(name: str) bool = {
-	switch (name) {
-	case "node_modules", "target", "build", "dist", "vendor", "__pycache__", "out", "venv", "third_party" =>
-		return true;
-	case =>
-		return strings::hasprefix(name, ".");
-	};
-};
-
-fn cmp_str(a: const *opaque, b: const *opaque) int = {
-	const x = *(a: *str);
-	const y = *(b: *str);
-	return strings::compare(x, y);
-};
-
-// Appends the paths of the supported source files under dir (sorted, depth-limited).
-fn collect(dir: str, depth: size, out: *[]str) void = {
-	if (depth > 8 || len(*out) >= MAX_FILES) {
-		return;
-	};
-	const it = match (os::iter(dir)) {
-	case let it: *fs::iterator =>
-		yield it;
-	case fs::error =>
-		return;
-	};
-	defer fs::finish(it);
-	let names: []str = [];
-	defer {
-		for (let i = 0z; i < len(names); i += 1) {
-			free(names[i]);
-		};
-		free(names);
-	};
-	for (true) {
-		const d = match (fs::next(it)) {
-		case let d: fs::dirent =>
-			yield d;
-		case done =>
-			break;
-		case fs::error =>
-			break;
-		};
-		if (skip_dir(d.name)) {
-			continue;
-		};
-		append(names, strings::dup(d.name)!)!;
-	};
-	sort::sort(names, size(str), &cmp_str)!;
-	for (let i = 0z; i < len(names); i += 1) {
-		if (len(*out) >= MAX_FILES) {
-			return;
-		};
-		const p = strings::concat(dir, "/", names[i])!;
-		match (os::stat(p)) {
-		case let st: fs::filestat =>
-			if (fs::isdir(st.mode)) {
-				collect(p, depth + 1, out);
-				free(p);
-			} else if (supported(p)) {
-				let lst = *out;
-				append(lst, p)!;
-				*out = lst;
-			} else {
-				free(p);
-			};
-		case fs::error =>
-			free(p);
-		};
-	};
-};
 
 fn source_of(a: *app, path: str) ([]u8 | void) = {
 	const di = find_doc(a, path);
@@ -579,82 +510,16 @@ fn fit_camera(gv: *gview) void = {
 	gv.tcy = (y0 + y1) / 2.0f32 - top / 2.0f32 / z;
 };
 
-// Scans the project and builds the graph from scratch.
-fn graph_build(a: *app) void = {
-	const gv = &a.gv;
-	edit_close(a, true);
-	graph::finish(&gv.g);
-	// Filters and layout choices survive a rebuild.
-	const keep_tests = gv.g.hide_tests;
-	const keep_kinds = gv.g.kinds;
-	const keep_folders = gv.g.by_folders;
-	gv.g = graph::new();
-	gv.g.hide_tests = keep_tests;
-	gv.g.kinds = keep_kinds;
-	gv.g.by_folders = keep_folders;
-	gv.g.aspect = 1.7f32 * gv.aw / gv.ah;
-	gv.has_fsel = false;
-	gv.has_sel = false;
-	gv.has_hover = false;
-
-	let root = a.root;
-	if (len(root) == 0 && len(cur(a).path) > 0) {
-		root = paths::dirname(cur(a).path);
-	};
-	if (len(gv.root) > 0) {
-		free(gv.root);
-	};
-	gv.root = strings::dup(root)!;
-
-	let files: []str = [];
-	defer {
-		for (let i = 0z; i < len(files); i += 1) {
-			free(files[i]);
-		};
-		free(files);
-	};
-	if (len(root) > 0) {
-		collect(root, 0, &files);
-	};
-	// Open documents that are outside the scanned folder.
-	for (let i = 0z; i < len(a.docs); i += 1) {
-		const p = a.docs[i].path;
-		if (len(p) == 0 || !supported(p)) {
-			continue;
-		};
-		let have = false;
-		for (let j = 0z; j < len(files); j += 1) {
-			if (files[j] == p) {
-				have = true;
-			};
-		};
-		if (!have) {
-			append(files, strings::dup(p)!)!;
-		};
-	};
-	for (let i = 0z; i < len(files); i += 1) {
-		match (source_of(a, files[i])) {
-		case let src: []u8 =>
-			if (len(src) <= MAX_FILE_BYTES) {
-				graph::add_file(&gv.g, files[i], src);
-			};
-			free(src);
-		case void => void;
-		};
-	};
-	graph::link(&gv.g);
-	build_cards(gv);
-	graph::place_new(&gv.g);
-	// Filters, folder layout; the link layout is settled before the first frame.
-	graph::refresh(&gv.g);
-	graph::step_timed(&gv.g, 600, 150);
-	gv.built = true;
-	gv.autofit = true;
+// jumps the camera to where it is heading
+fn graph_snap(gv: *gview) void = {
 	fit_camera(gv);
 	gv.cx = gv.tcx;
 	gv.cy = gv.tcy;
 	gv.zoom = gv.tzoom;
-	// Debug: LEVERET_GZOOM=0.7 starts zoomed in on one of the files.
+};
+
+// Debug: LEVERET_GZOOM=0.7 starts zoomed in on one of the files.
+fn graph_debug_zoom(gv: *gview) void = {
 	match (os::getenv("LEVERET_GZOOM")) {
 	case let zs: str =>
 		compute_frames(gv);
@@ -673,7 +538,7 @@ fn graph_build(a: *app) void = {
 };
 
 // Brings the graph up to date with the open documents (their unsaved edits count).
-fn graph_sync(a: *app) void = {
+fn graph_sync(a: *app) bool = {
 	const gv = &a.gv;
 	let changed = false;
 	for (let i = 0z; i < len(gv.g.files); i += 1) {
@@ -693,6 +558,7 @@ fn graph_sync(a: *app) void = {
 		gv.has_hover = false;
 		build_cards(gv);
 	};
+	return changed;
 };
 
 fn graph_enter(a: *app) void = {
@@ -700,10 +566,15 @@ fn graph_enter(a: *app) void = {
 	if (gv.ah > 1.0f32) {
 		gv.g.aspect = 1.7f32 * gv.aw / gv.ah;
 	};
-	if (!gv.built) {
-		graph_build(a);
-	} else {
+	const stale = gv.built && !gv.shown && (gv.seen_gen != a.u.tree_gen || missing_docs(a));
+	if (gv.job == null && (!gv.built || stale)) index_start(a);
+	if (gv.built) {
 		graph_sync(a);
+		if (!gv.shown) {
+			gv.autofit = true;
+			graph_snap(gv);
+		};
+		gv.shown = true;
 	};
 	gv.active = true;
 	a.u.graph_on = true;
@@ -2102,6 +1973,23 @@ fn update_edit_size(a: *app, dt: f32) void = {
 	gv.tcy = n.y;
 };
 
+fn chip_text(gv: *gview) str = {
+	match (gv.job) {
+	case let j: *indexer::job =>
+		const (read, found) = indexer::progress(j);
+		if (j.stage == indexer::stage::WALK) {
+			return fmt::asprintf("Looking for files: {}", found)!;
+		};
+		return fmt::asprintf("Indexing {}/{} files", read, found)!;
+	case null => void;
+	};
+	if (gv.vf.total > 0) {
+		return fmt::asprintf("{} nodes  {} links  {}/{} checked",
+			graph::shown(&gv.g), gv.g.links, gv.vf.known, gv.vf.total)!;
+	};
+	return fmt::asprintf("{} nodes  {} links", graph::shown(&gv.g), gv.g.links)!;
+};
+
 fn draw_overlay(a: *app, full: *canvas, th: *theme::theme) void = {
 	const gv = &a.gv;
 	const u = &a.u;
@@ -2111,7 +1999,7 @@ fn draw_overlay(a: *app, full: *canvas, th: *theme::theme) void = {
 	const y = gv.ay + 12.0f32 * s;
 
 	// Title chip, top left.
-	const info = fmt::asprintf("{} nodes  {} links", graph::shown(&gv.g), gv.g.links)!;
+	const info = chip_text(gv);
 	defer free(info);
 	const iw = text_w(u, full, info) + 28.0f32 * s;
 	rrect(u, ren, gv.ax + 12.0f32 * s, y, iw, bh, 9.0f32 * s, panel_color(th, 0.10f32), 0.92f32);
@@ -2180,7 +2068,8 @@ fn draw_overlay(a: *app, full: *canvas, th: *theme::theme) void = {
 	};
 
 	if (len(gv.g.nodes) == 0) {
-		const msg = "No functions or types found in this project";
+		const msg = if (gv.job != null) "Indexing the project..."
+			else "No functions or types found in this project";
 		const w = text_w(u, full, msg);
 		draw_text(u, full, msg, gv.ax + (gv.aw - w) / 2.0f32, gv.ay + gv.ah / 2.0f32, mix(th.fg, th.bg, 0.4f32), 1.0f32);
 	};
@@ -2606,7 +2495,7 @@ fn graph_action(a: *app, act: action) void = {
 		graph::refresh(&gv.g);
 		after_view_change(gv);
 	case action::GRAPH_REFRESH =>
-		graph_build(a);
+		index_start(a);
 	case action::GRAPH_FOCUS =>
 		edit_close(a, true);
 		if (gv.g.focused) {
