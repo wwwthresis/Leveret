@@ -51,6 +51,8 @@ Press **Ctrl+Shift+G** (or the **Graph** button) to turn the project into a map.
 <img src="screenshots/graph-overview.jpg" alt="Project overview: folders, files and arrows between them" width="820">
 </div>
 
+- **Indexed in the background.** The project is read in small pieces while you work, so the window keeps answering. Press **Refresh** and the old graph stays on screen until the new one is ready.
+- **Confirmed links.** Links are first guessed by name. If a language server is already running (open a file of that language), the graph asks it who really uses each symbol, starting with the selected one, and drops the wrong arrows. The chip shows how far it got. C and C++ need `compile_commands.json` or `compile_flags.txt`.
 - **Structure first.** Folders contain files, files contain cards (functions and types). Nothing jitters while you drag or zoom.
 - **Levels of detail.** Zoomed out: folders, files and the strongest links between them. Zoom in: names, then code previews, then links between individual cards.
 - **Neighbourhood focus.** Select a symbol and press `Space` to see only what it uses and what uses it, 1 to 3 steps deep.
