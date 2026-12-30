@@ -1132,36 +1132,32 @@ fn pack(g: *graph, idx: []size, x0: f32, y0: f32) void = {
 	};
 };
 
-// Bounding box of the shown cards of a file (min x, min y, max x, max y), or false if none.
-export fn file_box(g: *graph, fi: size) ((f32, f32, f32, f32) | void) = {
-	let x0 = 1.0e9f32;
-	let y0 = 1.0e9f32;
-	let x1 = -1.0e9f32;
-	let y1 = -1.0e9f32;
-	let any = false;
+type box = struct {
+	any: bool,
+	x0: f32,
+	y0: f32,
+	x1: f32,
+	y1: f32,
+};
+
+// Bounds of the shown cards of every file, in one pass: asking file by file is quadratic.
+fn file_boxes(g: *graph) []box = {
+	let out: []box = alloc([box {
+		any = false, x0 = 1.0e9f32, y0 = 1.0e9f32, x1 = -1.0e9f32, y1 = -1.0e9f32,
+	}...], len(g.files))!;
 	for (let i = 0z; i < len(g.nodes); i += 1) {
 		const n = &g.nodes[i];
-		if (n.file != fi || n.hidden || !n.placed) {
+		if (n.hidden || !n.placed) {
 			continue;
 		};
-		any = true;
-		if (n.x - n.w / 2.0f32 < x0) {
-			x0 = n.x - n.w / 2.0f32;
-		};
-		if (n.y - n.h / 2.0f32 < y0) {
-			y0 = n.y - n.h / 2.0f32;
-		};
-		if (n.x + n.w / 2.0f32 > x1) {
-			x1 = n.x + n.w / 2.0f32;
-		};
-		if (n.y + n.h / 2.0f32 > y1) {
-			y1 = n.y + n.h / 2.0f32;
-		};
+		let b = &out[n.file];
+		b.any = true;
+		b.x0 = if (n.x - n.w / 2.0f32 < b.x0) n.x - n.w / 2.0f32 else b.x0;
+		b.y0 = if (n.y - n.h / 2.0f32 < b.y0) n.y - n.h / 2.0f32 else b.y0;
+		b.x1 = if (n.x + n.w / 2.0f32 > b.x1) n.x + n.w / 2.0f32 else b.x1;
+		b.y1 = if (n.y + n.h / 2.0f32 > b.y1) n.y + n.h / 2.0f32 else b.y1;
 	};
-	if (!any) {
-		return;
-	};
-	return (x0, y0, x1, y1);
+	return out;
 };
 
 // Moves every card of a file.
@@ -1873,16 +1869,18 @@ fn layout_folders(g: *graph) void = {
 	defer free(ty);
 	let has: []bool = alloc([false...], nf)!;
 	defer free(has);
+	const boxes = file_boxes(g);
+	defer free(boxes);
 	for (let fi = 0z; fi < nf; fi += 1) {
-		match (file_box(g, fi)) {
-		case let b: (f32, f32, f32, f32) =>
-			has[fi] = true;
-			fw[fi] = b.2 - b.0 + 2.0f32 * FRAME_PAD;
-			fh[fi] = b.3 - b.1 + FRAME_PAD + FRAME_TOP;
-			fx[fi] = b.0 - FRAME_PAD;
-			fy[fi] = b.1 - FRAME_TOP;
-		case void => void;
+		const b = &boxes[fi];
+		if (!b.any) {
+			continue;
 		};
+		has[fi] = true;
+		fw[fi] = b.x1 - b.x0 + 2.0f32 * FRAME_PAD;
+		fh[fi] = b.y1 - b.y0 + FRAME_PAD + FRAME_TOP;
+		fx[fi] = b.x0 - FRAME_PAD;
+		fy[fi] = b.y0 - FRAME_TOP;
 	};
 	// Inside a group: rows of frames. bw/bh = block size, tx/ty = frame position inside the block.
 	let bw: []f32 = alloc([0.0f32...], ng)!;
