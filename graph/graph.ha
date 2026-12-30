@@ -49,7 +49,14 @@ export type node = struct {
 	test: bool,
 	// Number of edges that touch the node.
 	deg: size,
+	// Who uses it: CHECK_GUESS, CHECK_KNOWN or CHECK_NO_ANSWER.
+	checked: u8,
 };
+
+// Incoming links guessed by name, confirmed by a language server, or asked without an answer.
+export def CHECK_GUESS: u8 = 0;
+export def CHECK_KNOWN: u8 = 1;
+export def CHECK_NO_ANSWER: u8 = 2;
 
 export type edge = struct {
 	// The user (caller) and the used (callee) node.
@@ -782,6 +789,7 @@ fn extract(g: *graph, fi: size) void = {
 			off = false,
 			test = is_test(f, word(f, d.at, d.end), f.starts[i], lang),
 			deg = 0,
+			checked = CHECK_GUESS,
 		})!;
 	};
 };
@@ -1040,22 +1048,83 @@ export fn links_of(g: *graph, i: size) []size = {
 	return g.adj[g.adj_at[i]..g.adj_at[i + 1]];
 };
 
-// Builds the edges: node A is linked to node B when the code of A mentions the name of B.
-export fn link(g: *graph) void = {
+// Linking a big project takes long, so it can be done a slice at a time.
+export type linker = struct {
+	table: []size,
+	stamp: []size,
+	next: size,
+};
+
+export fn link_start(g: *graph) linker = {
 	delete(g.edges[..]);
 	const n = len(g.nodes);
-	if (n == 0) {
-		index_links(g);
-		return;
-	};
-	const table = name_table(g);
-	defer free(table);
-	let stamp: []size = alloc([0z...], n)!;
-	defer free(stamp);
 	for (let i = 0z; i < n; i += 1) {
-		scan_node(g, i, table, stamp);
+		g.nodes[i].checked = CHECK_GUESS;
 	};
+	let stamp: []size = [];
+	if (n > 0) stamp = alloc([0z...], n)!;
+	return linker { table = name_table(g), stamp = stamp, next = 0 };
+};
+
+// Reads up to count more symbols. True once the links are complete and the linker is freed.
+export fn link_step(g: *graph, l: *linker, count: size) bool = {
+	const n = len(g.nodes);
+	for (let k = 0z; k < count && l.next < n; k += 1) {
+		scan_node(g, l.next, l.table, l.stamp);
+		l.next += 1;
+	};
+	if (l.next < n) return false;
 	index_links(g);
+	link_drop(l);
+	return true;
+};
+
+export fn link_drop(l: *linker) void = {
+	free(l.table);
+	free(l.stamp);
+	l.table = [];
+	l.stamp = [];
+};
+
+// Builds the edges: node A is linked to node B when the code of A mentions the name of B.
+export fn link(g: *graph) void = {
+	let l = link_start(g);
+	for (!link_step(g, &l, 1024)) void;
+};
+
+// The innermost symbol of file fi that holds the line.
+export fn node_at(g: *graph, fi: size, line: size) (size | void) = {
+	let best = len(g.nodes);
+	for (let i = 0z; i < len(g.nodes); i += 1) {
+		const n = &g.nodes[i];
+		if (n.file != fi || line < n.line || line > n.end_line) continue;
+		if (best == len(g.nodes) || n.end_line - n.line < g.nodes[best].end_line - g.nodes[best].line) {
+			best = i;
+		};
+	};
+	if (best < len(g.nodes)) return best;
+};
+
+// Replaces the guessed users of target with the ones a language server found.
+export fn set_users(g: *graph, target: size, users: []size) void = {
+	let w = 0z;
+	for (let e = 0z; e < len(g.edges); e += 1) {
+		if (g.edges[e].to == target) continue;
+		g.edges[w] = g.edges[e];
+		w += 1;
+	};
+	delete(g.edges[w..]);
+	for (let i = 0z; i < len(users); i += 1) {
+		if (users[i] == target) continue;
+		let seen = false;
+		for (let j = 0z; j < i; j += 1) {
+			if (users[j] == users[i]) seen = true;
+		};
+		if (!seen) append(g.edges, edge { from = users[i], to = target })!;
+	};
+	g.nodes[target].checked = CHECK_KNOWN;
+	index_links(g);
+	build_pairs(g);
 };
 
 // Links again after one file changed and kept its names: the nodes from `first` on are read,
@@ -1072,6 +1141,10 @@ fn relink(g: *graph, remap: []size, first: size) void = {
 		w += 1;
 	};
 	delete(g.edges[w..]);
+	// the edited code brings new guesses, so ask about everyone again
+	for (let i = 0z; i < n; i += 1) {
+		g.nodes[i].checked = CHECK_GUESS;
+	};
 	if (first < n) {
 		const table = name_table(g);
 		defer free(table);
@@ -2242,4 +2315,21 @@ fn build(path: str, text: str) graph = {
 	place_new(&g);
 	refresh(&g);
 	assert(shown(&g) == 0 && len(links_of(&g, 0)) == 0);
+};
+
+@test fn users_from_server() void = {
+	let g = new();
+	defer finish(&g);
+	add_file(&g, "a.rs", strings::toutf8("fn new() {}\nfn a() {\n    new();\n}\n"));
+	add_file(&g, "b.rs", strings::toutf8("fn b() {\n    Vec::new();\n}\n"));
+	link(&g);
+	// by name both callers look like users
+	assert(node_at(&g, 0, 2) as size == 1);
+	assert(len(g.edges) == 2);
+	const only: [_]size = [1, 1, 0];
+	set_users(&g, 0, only);
+	assert(len(g.edges) == 1 && g.edges[0].from == 1);
+	assert(g.nodes[0].checked == CHECK_KNOWN);
+	link(&g);
+	assert(g.nodes[0].checked == CHECK_GUESS);
 };
