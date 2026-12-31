@@ -10,6 +10,8 @@ def PET_HOP_MS: u64 = 900;
 def PET_FONT_SCALE: f32 = 1.45;
 // room left for the drawing of the mascot in the same corner
 def PET_MASCOT_W: f32 = 180.0;
+// how far the cursor has to be for the eyes to turn all the way
+def PET_GAZE_REACH: f32 = 250.0;
 
 type petui = struct {
 	p: pet::pet,
@@ -21,6 +23,8 @@ type petui = struct {
 	face: str,
 	w: f32,
 	h: f32,
+	// left and right edge of each pupil in the texture, zeroes when the eyes are shut
+	eyes: [2](f32, f32),
 	mood: pet::mood,
 	hop_at: u64,
 	// seen last frame, to notice what changed
@@ -40,6 +44,7 @@ fn petui_new(on: bool) petui = petui {
 	face = "",
 	w = 0.0,
 	h = 0.0,
+	eyes = [(0.0, 0.0)...],
 	mood = pet::mood::IDLE,
 	hop_at = 0,
 	doc = 0,
@@ -137,6 +142,51 @@ fn pet_render(a: *app, face: str) void = {
 	case let t: *opaque => sdl_get_texture_size(t, &r.w, &r.h);
 	case null => void;
 	};
+
+	r.eyes = [(0.0, 0.0)...];
+	match (pet::pupils(face)) {
+	case let at: ((size, size), (size, size)) =>
+		const (left, right) = at;
+		r.eyes = [
+			(face_width(font, bytes, left.0), face_width(font, bytes, left.1)),
+			(face_width(font, bytes, right.0), face_width(font, bytes, right.1)),
+		];
+	case void => void;
+	};
+};
+
+fn face_width(font: *opaque, text: []u8, n: size) f32 = {
+	let w = 0i, h = 0i;
+	ttf_get_string_size(font, &text[0]: *const c::char, n, &w, &h);
+	return w: f32;
+};
+
+fn pet_slice(a: *app, tex: *opaque, at: *frect, from: f32, to: f32, dx: f32, dy: f32) void = {
+	if (to <= from) return;
+	const src = frect { x = from, y = 0.0, w = to - from, h = at.h };
+	const dst = frect { x = at.x + from + dx, y = at.y + dy, w = src.w, h = src.h };
+	sdl_render_texture(a.ren, tex, &src, &dst);
+};
+
+// The face is one texture; the pupils are cut out of it and put back a little aside.
+fn pet_face(a: *app, tex: *opaque, at: *frect) void = {
+	const r = &a.pet;
+	const (l0, l1) = r.eyes[0];
+	const (r0, r1) = r.eyes[1];
+	// no cursor seen yet: look straight ahead
+	if (l1 == 0.0f32 || a.u.mx == 0.0f32 && a.u.my == 0.0f32) {
+		sdl_render_texture(a.ren, tex, null, at);
+		return;
+	};
+	const s = a.scale;
+	const reach = PET_GAZE_REACH * s;
+	const dx = pet::gaze(a.u.mx - (at.x + (l0 + r1) / 2.0f32), reach) * 3.0f32 * s;
+	const dy = pet::gaze(a.u.my - (at.y + at.h / 2.0f32), reach) * 2.0f32 * s;
+	pet_slice(a, tex, at, 0.0, l0, 0.0, 0.0);
+	pet_slice(a, tex, at, l1, r0, 0.0, 0.0);
+	pet_slice(a, tex, at, r1, at.w, 0.0, 0.0);
+	pet_slice(a, tex, at, l0, l1, dx, dy);
+	pet_slice(a, tex, at, r0, r1, dx, dy);
 };
 
 // Returns how soon to draw again: 1 while it jumps, 0 when only input can change it.
@@ -183,7 +233,7 @@ fn pet_draw(a: *app, cv: *canvas, th: *theme::theme) u64 = {
 	sdl_set_texture_alpha_mod(tex, if (reacting) 255u8 else 210u8);
 	// glyphs sit high in the line: the marks below them are Tibetan and deep
 	const dst = frect { x = x, y = y + (ph - r.h) / 2.0f32 + r.h * 0.12f32, w = r.w, h = r.h };
-	sdl_render_texture(cv.ren, tex, null, &dst);
+	pet_face(a, tex, &dst);
 	add_hit(&a.u, action::PET, 0, x - pad, y, r.w + 2.0f32 * pad, ph);
 
 	if (hopping) return 1;

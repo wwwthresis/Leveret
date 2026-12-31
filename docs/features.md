@@ -70,7 +70,7 @@ Press **Ctrl+Shift+G** (or the **Graph** button) to turn the project into a map.
 
 ## Rabbit
 
-A small rabbit made of characters sits in the corner of the editor. It listens while you type, gets excited when you keep going, nods on save, waits out a build and then celebrates or cries, jumps after a commit or push, yawns after midnight, falls asleep when you leave, and catches snow in December. Click it to pet it. `pet = off` hides it. It only redraws when its face changes, so an idle window stays idle.
+A small rabbit made of characters sits in the corner of the editor. It listens while you type, gets excited when you keep going, nods on save, waits out a build and then celebrates or cries, jumps after a commit or push, yawns after midnight, falls asleep when you leave, and catches snow in December. Its eyes follow the cursor. Click it to pet it. `pet = off` hides it. It only redraws when its face changes, so an idle window stays idle.
 
 ## Activity
 

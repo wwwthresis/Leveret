@@ -1,5 +1,8 @@
 // pet: the little rabbit made of characters. What it feels is decided here, the GUI only draws it.
 
+use bytes;
+use strings;
+
 export type mood = enum u8 {
 	IDLE,
 	TYPING,
@@ -109,6 +112,27 @@ export fn face(m: mood, blink: bool) str = {
 	case mood::SNOW => yield "૮꒰ ˶• ༝ •˶ ꒱ა ❄";
 	case mood::PETTED => yield "૮꒰ྀི∩´ ᵕ `∩꒱ྀིა ♡";
 	};
+};
+
+// Byte ranges of the two pupils. Closed eyes have nothing to turn.
+export fn pupils(face: str) (((size, size), (size, size)) | void) = {
+	const hay = strings::toutf8(face);
+	const dot = strings::toutf8("•");
+	const first = match (bytes::index(hay, dot)) {
+	case let i: size => yield i;
+	case void => return;
+	};
+	const from = first + len(dot);
+	match (bytes::index(hay[from..], dot)) {
+	case let i: size => return ((first, from), (from + i, from + i + len(dot)));
+	case void => return;
+	};
+};
+
+// How far a pupil turns towards something d away: -1 to 1, all the way at reach.
+export fn gaze(d: f32, reach: f32) f32 = {
+	const k = d / reach;
+	return if (k < -1.0) -1.0f32 else if (k > 1.0) 1.0f32 else k;
 };
 
 // happy moods jump

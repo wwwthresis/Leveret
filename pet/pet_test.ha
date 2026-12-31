@@ -33,3 +33,14 @@
 	assert(next_change(&p, 1000, 130000, 14) == 0);
 	assert(next_change(&p, 1000, 0, 14) == 2850);
 };
+
+@test fn only_open_eyes_follow() void = {
+	match (pupils(face(mood::IDLE, false))) {
+	case let p: ((size, size), (size, size)) => assert((p.0).1 <= (p.1).0);
+	case void => abort();
+	};
+	assert(pupils(face(mood::IDLE, true)) is void);
+	assert(pupils(face(mood::ASLEEP, false)) is void);
+	assert(gaze(50.0, 100.0) == 0.5);
+	assert(gaze(-900.0, 100.0) == -1.0);
+};
