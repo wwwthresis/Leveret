@@ -1,0 +1,132 @@
+// pet: the little rabbit made of characters. What it feels is decided here, the GUI only draws it.
+
+export type mood = enum u8 {
+	IDLE,
+	TYPING,
+	// typing without a pause for a while
+	FLOW,
+	SAVED,
+	BUILDING,
+	PASSED,
+	FAILED,
+	SHIPPED,
+	YAWN,
+	ASLEEP,
+	SNOW,
+	PETTED,
+};
+
+def TYPING_MS: u64 = 1500;
+def FLOW_AFTER_MS: u64 = 20000;
+def SLEEP_AFTER_MS: u64 = 120000;
+def BLINK_EVERY_MS: u64 = 4000;
+def BLINK_MS: u64 = 150;
+
+export type pet = struct {
+	// a short reaction and when it wears off
+	react: mood,
+	since: u64,
+	until: u64,
+	building: bool,
+	// last keystroke and when the current run of typing began
+	typed: u64,
+	run_start: u64,
+};
+
+export fn new() pet = pet {
+	react = mood::IDLE,
+	since = 0,
+	until = 0,
+	building = false,
+	typed = 0,
+	run_start = 0,
+};
+
+export fn key(p: *pet, now: u64) void = {
+	if (p.typed == 0 || now - p.typed > TYPING_MS) p.run_start = now;
+	p.typed = now;
+};
+
+fn react(p: *pet, m: mood, now: u64, ms: u64) void = {
+	p.react = m;
+	p.since = now;
+	p.until = now + ms;
+};
+
+export fn saved(p: *pet, now: u64) void = {
+	// a save must not hide the news about a build or a push
+	if (now < p.until && p.react != mood::SAVED) return;
+	react(p, mood::SAVED, now, 1500);
+};
+
+export fn build_started(p: *pet) void = {
+	p.building = true;
+	p.until = 0;
+};
+
+export fn build_done(p: *pet, ok: bool, now: u64) void = {
+	p.building = false;
+	if (ok) react(p, mood::PASSED, now, 3000) else react(p, mood::FAILED, now, 8000);
+};
+
+// a commit or a push
+export fn shipped(p: *pet, now: u64) void = react(p, mood::SHIPPED, now, 3500);
+
+export fn pat(p: *pet, now: u64) void = react(p, mood::PETTED, now, 2500);
+
+// idle is the time since the last input of any kind
+export fn mood_at(p: *pet, now: u64, idle: u64, hour: int, month: int) mood = {
+	if (now < p.until) return p.react;
+	if (p.building) return mood::BUILDING;
+	if (p.typed != 0 && now - p.typed < TYPING_MS) {
+		return if (now - p.run_start >= FLOW_AFTER_MS) mood::FLOW else mood::TYPING;
+	};
+	if (idle >= SLEEP_AFTER_MS) return mood::ASLEEP;
+	// a yawn now and then in the small hours
+	if (hour < 5 && now % 20000 < 2000) return mood::YAWN;
+	if (month == 12) return mood::SNOW;
+	return mood::IDLE;
+};
+
+export fn blinking(m: mood, now: u64) bool =
+	(m == mood::IDLE || m == mood::SNOW) && now % BLINK_EVERY_MS >= BLINK_EVERY_MS - BLINK_MS;
+
+export fn face(m: mood, blink: bool) str = {
+	if (blink) {
+		return if (m == mood::SNOW) "૮꒰ ˶- ༝ -˶ ꒱ა ❄" else "૮꒰ ˶- ༝ -˶ ꒱ა";
+	};
+	return switch (m) {
+	case mood::IDLE => yield "૮꒰ ˶• ༝ •˶ ꒱ა";
+	case mood::TYPING => yield "૮꒰ ˶• ˕ •˶ ꒱ა";
+	case mood::FLOW => yield "૮꒰ ˶> ˕ <˶ ꒱ა";
+	case mood::SAVED => yield "૮꒰ ˶ᵔ ᵕ ᵔ˶ ꒱ა";
+	case mood::BUILDING => yield "૮꒰ ˶• ༝ •˶ ꒱ა ･･･";
+	case mood::PASSED => yield "૮꒰ ˶ᵔ ᗜ ᵔ˶ ꒱ა ♪";
+	case mood::FAILED => yield "૮꒰ ˶╥ ﹏ ╥˶ ꒱ა";
+	case mood::SHIPPED => yield "૮꒰ ˶ˆ ᗜ ˆ˶ ꒱ა ✧";
+	case mood::YAWN => yield "૮꒰ ˶- o -˶ ꒱ა";
+	case mood::ASLEEP => yield "૮꒰ ˶- ˕ -˶ ꒱ა zZ";
+	case mood::SNOW => yield "૮꒰ ˶• ༝ •˶ ꒱ა ❄";
+	case mood::PETTED => yield "૮꒰ྀི∩´ ᵕ `∩꒱ྀིა ♡";
+	};
+};
+
+// happy moods jump
+export fn hops(m: mood) bool =
+	m == mood::FLOW || m == mood::SAVED || m == mood::PASSED || m == mood::SHIPPED || m == mood::PETTED;
+
+// How long the face can stay as it is, so that an idle window keeps sleeping. 0: until input.
+export fn next_change(p: *pet, now: u64, idle: u64, hour: int) u64 = {
+	if (now < p.until) return p.until - now;
+	if (p.typed != 0 && now - p.typed < TYPING_MS) return TYPING_MS - (now - p.typed);
+	if (p.building || idle >= SLEEP_AFTER_MS) return 0;
+	const r = now % BLINK_EVERY_MS;
+	let next = if (r < BLINK_EVERY_MS - BLINK_MS) BLINK_EVERY_MS - BLINK_MS - r else BLINK_EVERY_MS - r;
+	if (hour < 5) {
+		const y = now % 20000;
+		const edge = if (y < 2000) 2000 - y else 20000 - y;
+		if (edge < next) next = edge;
+	};
+	if (SLEEP_AFTER_MS - idle < next) next = SLEEP_AFTER_MS - idle;
+	return next;
+};
