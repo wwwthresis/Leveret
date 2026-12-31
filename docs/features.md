@@ -68,6 +68,14 @@ Press **Ctrl+Shift+G** (or the **Graph** button) to turn the project into a map.
 <img src="screenshots/graph-edit.jpg" alt="Editing a function inside a graph node" width="820">
 </div>
 
+## Rabbit
+
+A small rabbit made of characters sits in the corner of the editor. It listens while you type, gets excited when you keep going, nods on save, waits out a build and then celebrates or cries, jumps after a commit or push, yawns after midnight, falls asleep when you leave, and catches snow in December. Click it to pet it. `pet = off` hides it. It only redraws when its face changes, so an idle window stays idle.
+
+## Activity
+
+**Project → Activity…** shows a year of the project's commits, one square per day. Hover over a day for its date and count; the line below sums the year and the current streak.
+
 ## Terminal
 <div align="center">
 <img src="screenshots/terminal.jpg" alt="The built-in terminal under the editor" width="820">

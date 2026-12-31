@@ -14,6 +14,7 @@ restore_session = true
 theme = auto         # auto (Hearth in winter, else the system scheme), default, or a theme name
 lsp = on             # language servers; lsp.<language> = command overrides one
 git = on             # git marks, peek and status; git.blame = off hides the blame text
+pet = on             # the rabbit in the corner; click it to pet it
 minimap = on         # code overview next to the scrollbar (panes under 560 px have none)
 wrap = auto          # soft wrap: auto (text and Markdown only), on, off; Alt+Z flips it for one file
 news = on            # fetch announcements from news_url at start

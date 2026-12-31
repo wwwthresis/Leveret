@@ -7,6 +7,10 @@ main.ha, ui.ha, view.ha   window, input, rendering of the editor
 graphview.ha              the graph canvas (GUI)
 graphindex.ha             background indexing for the graph (GUI)
 graphlsp.ha               link checking with a language server (GUI)
+petui.ha                  the rabbit in the corner (GUI)
+activityui.ha             the activity window (GUI)
+pet/                      what the rabbit feels (no GUI)
+activity/                 a year of commits as a grid (no GUI)
 gitui.ha                  git marks, peek and blame in the editor (GUI)
 buildpanel.ha             build panel and problem marks (GUI)
 minimap.ha                scrollbar and minimap (GUI)
@@ -29,7 +33,7 @@ packaging/, tools/        desktop file, PKGBUILD, icon generator
 The editing core and the graph model do not depend on SDL, so they can be tested on their own:
 
 ```sh
-for m in buffer editor graph syntax search config session json intel theme fuzzy project anim news git wrap trust atomic graveyard preview indexer; do hare test ./$m; done
+for m in buffer editor graph syntax search config session json intel theme fuzzy project anim news git wrap trust atomic graveyard preview indexer pet activity; do hare test ./$m; done
 for m in term lsp builder; do hare test -lc ./$m; done   # libc for the pty and pipes
 ```
 
