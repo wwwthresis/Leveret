@@ -8,6 +8,7 @@ use fs;
 use os;
 use bytes;
 use paths;
+use pet;
 use search;
 use term;
 use project;
@@ -156,6 +157,7 @@ fn new_doc(e: editor::editor, path: str) doc = doc {
 
 // Hare has no closures, so action handlers receive *app.
 type app = struct {
+	pet: petui,
 	act: activityui,
 	docs: []doc,
 	active: size,
@@ -976,6 +978,7 @@ fn do_save(a: *app) void = {
 		return;
 	};
 	if (save(&d.ed, d.path)) {
+		pet::saved(&a.pet.p, sdl_get_ticks());
 		d.disk = stamp_of(d.path);
 		d.stale = false;
 		d.overwrite_armed = false;
@@ -1574,6 +1577,8 @@ fn run_action(a: *app, act: action) void = {
 		activity_open(a);
 	case action::CLOSE_ACTIVITY =>
 		a.u.activity = false;
+	case action::PET =>
+		pet::pat(&a.pet.p, sdl_get_ticks());
 	case action::CLOSE_ABOUT =>
 		a.u.about = false;
 	case action::PROMPT_CANCEL =>
@@ -2328,6 +2333,7 @@ export fn main() void = {
 		ren = ren, font = font, ox = 0.0, oy = 0.0, w = 0.0, h = 0.0, lh = 1.0, scale = 1.0,
 	};
 	let a = app {
+		pet = petui_new(cfg.pet),
 		act = activityui { ... },
 		docs = [],
 		active = 0,
@@ -2698,6 +2704,7 @@ export fn main() void = {
 		a.u.tab_active = a.active;
 		a.u.line = buffer::line_of(&cur(&a).ed.buf, cur(&a).ed.cur) + 1;
 		a.u.col = column_of(&cur(&a).ed);
+		pet_watch(&a);
 		const lsp_wait = lsp_tick(&a) || build_tick(&a) || feed_tick(&a);
 		const git_wait = git_tick(&a);
 		const index_wake = index_tick(&a);
@@ -2830,7 +2837,13 @@ export fn main() void = {
 			git_draw(&a, &full, &a.th);
 		};
 		pv_draw_chips(&a, &full, &a.th);
+		const pet_wake = pet_draw(&a, &full, &a.th);
 		activity_draw(&a, &full, &a.th);
+		if (pet_wake == 1) {
+			p.animating = true;
+		} else if (pet_wake > 1 && !p.animating && (p.wake_ms == 0 || p.wake_ms > pet_wake: u32)) {
+			p.wake_ms = pet_wake: u32;
+		};
 		if (!previewing(&a)) {
 			grave_draw(&a, &full, &a.th);
 		};
@@ -2866,6 +2879,7 @@ export fn main() void = {
 	git_finish(&a);
 	edit_close(&a, true);
 	free(shown_path);
+	petui_finish(&a.pet);
 	gview_finish(&a.gv);
 	ui_finish(&a.u);
 	view_finish(&a.v);

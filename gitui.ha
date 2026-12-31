@@ -7,6 +7,7 @@ use editor;
 use fmt;
 use git;
 use paths;
+use pet;
 use strings;
 use theme;
 use time;
@@ -783,6 +784,7 @@ fn git_commit(a: *app) void = {
 		};
 		free(e);
 	case void =>
+		pet::shipped(&a.pet.p, sdl_get_ticks());
 		delete(a.u.cmsg[..]);
 		delete(a.u.git_err[..]);
 		a.u.cmsg_focus = false;

@@ -28,6 +28,8 @@ export type config = struct {
 	// Git marks in the tree and gutter, and the blame text after the cursor line.
 	git: bool,
 	git_blame: bool,
+	// The little rabbit in the corner.
+	pet: bool,
 	// Code minimap next to the scrollbar.
 	minimap: bool,
 	// Soft wrap: 0 for prose files only, 1 always, 2 never.
@@ -62,6 +64,7 @@ export fn new() config = config {
 	lsp = true,
 	git = true,
 	git_blame = true,
+	pet = true,
 	minimap = true,
 	wrap = 0,
 	news = true,
@@ -319,6 +322,15 @@ fn set(c: *config, key: str, val: str) bool = {
 		case =>
 			return false;
 		};
+	case "pet" =>
+		switch (val) {
+		case "true", "yes", "on" =>
+			c.pet = true;
+		case "false", "no", "off" =>
+			c.pet = false;
+		case =>
+			return false;
+		};
 	case "minimap" =>
 		switch (val) {
 		case "true", "yes", "on" =>
@@ -441,7 +453,7 @@ fn set(c: *config, key: str, val: str) bool = {
 @test fn git_keys() void = {
 	let c = new();
 	defer finish(&c);
-	assert(c.git && c.git_blame && c.minimap);
+	assert(c.git && c.git_blame && c.minimap && c.pet);
 	parse(&c, "git = off\ngit.blame = no\ngit.blame = maybe");
 	assert(!c.git && !c.git_blame);
 	assert(len(c.problems) == 1);
