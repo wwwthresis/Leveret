@@ -156,6 +156,7 @@ fn new_doc(e: editor::editor, path: str) doc = doc {
 
 // Hare has no closures, so action handlers receive *app.
 type app = struct {
+	act: activityui,
 	docs: []doc,
 	active: size,
 	// Tab whose close was already requested once with unsaved changes (or len(docs)).
@@ -1569,6 +1570,10 @@ fn run_action(a: *app, act: action) void = {
 		cycle_opacity(a);
 	case action::ABOUT =>
 		a.u.about = true;
+	case action::ACTIVITY =>
+		activity_open(a);
+	case action::CLOSE_ACTIVITY =>
+		a.u.activity = false;
 	case action::CLOSE_ABOUT =>
 		a.u.about = false;
 	case action::PROMPT_CANCEL =>
@@ -1952,8 +1957,9 @@ fn handle_key(a: *app, k: key_event, page: size) void = {
 		return;
 	};
 	a.quit_armed = false;
-	if (a.u.about) {
+	if (a.u.about || a.u.activity) {
 		a.u.about = false;
+		a.u.activity = false;
 		return;
 	};
 	if (a.u.prompt) {
@@ -2322,6 +2328,7 @@ export fn main() void = {
 		ren = ren, font = font, ox = 0.0, oy = 0.0, w = 0.0, h = 0.0, lh = 1.0, scale = 1.0,
 	};
 	let a = app {
+		act = activityui { ... },
 		docs = [],
 		active = 0,
 		close_armed = 1,
@@ -2597,7 +2604,7 @@ export fn main() void = {
 				} else if ((cur(&a).pic != null || previewing(&a)) && !a.gv.active) {
 					// nothing to type into on a picture or a preview
 					void;
-				} else if (!a.u.about && (!a.gv.active || a.gv.editing)) {
+				} else if (!a.u.about && !a.u.activity && (!a.gv.active || a.gv.editing)) {
 					lsp_hover_clear(&a);
 					type_text(&a, t.text);
 					if (!a.gv.active && len(t.text) == 1 && !a.l.comp_open) {
@@ -2823,6 +2830,7 @@ export fn main() void = {
 			git_draw(&a, &full, &a.th);
 		};
 		pv_draw_chips(&a, &full, &a.th);
+		activity_draw(&a, &full, &a.th);
 		if (!previewing(&a)) {
 			grave_draw(&a, &full, &a.th);
 		};

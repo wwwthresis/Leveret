@@ -109,6 +109,8 @@ type action = enum u8 {
 	PREVIEW,
 	PREVIEW_SIDE,
 	PREVIEW_CHIP,
+	ACTIVITY,
+	CLOSE_ACTIVITY,
 	DELETE,
 	REPLACE_PROJECT,
 	REPLACE_WITH,
@@ -195,6 +197,7 @@ const project_items: [_]item = [
 	item { label = "Choose theme…", hint = "", act = action::THEME },
 	item { label = "Window opacity", hint = "", act = action::OPACITY },
 	item { label = "Language servers…", hint = "", act = action::LSP_LIST },
+	item { label = "Activity…", hint = "", act = action::ACTIVITY },
 	item { label = "About Leveret", hint = "", act = action::ABOUT },
 ];
 
@@ -308,6 +311,7 @@ type ui = struct {
 	ed_h: f32,
 
 	about: bool,
+	activity: bool,
 	about_k: f32,
 
 	toast: str,
@@ -401,6 +405,7 @@ fn ui_new() ui = {
 		ed_w = 0.0,
 		ed_h = 0.0,
 		about = false,
+		activity = false,
 		about_k = 0.0,
 		toast = "",
 		toast_t = 0.0,
@@ -658,7 +663,7 @@ fn ui_cmsg_backspace(u: *ui) void = {
 	delete(u.cmsg[n..]);
 };
 
-fn ui_modal(u: *ui) bool = u.prompt || u.about;
+fn ui_modal(u: *ui) bool = u.prompt || u.about || u.activity;
 
 // ---- mouse ----
 
