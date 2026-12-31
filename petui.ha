@@ -192,7 +192,8 @@ fn pet_face(a: *app, tex: *opaque, at: *frect) void = {
 // Returns how soon to draw again: 1 while it jumps, 0 when only input can change it.
 fn pet_draw(a: *app, cv: *canvas, th: *theme::theme) u64 = {
 	const r = &a.pet;
-	if (!r.on || a.gv.active) return 0;
+	// notification cards pop up in the same corner
+	if (!r.on || a.gv.active || len(a.u.cards) > 0) return 0;
 	const s = cv.scale;
 	const area = a.earea;
 	if (area.w < 480.0f32 * s || area.h < 200.0f32 * s) return 0;
