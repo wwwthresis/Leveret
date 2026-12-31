@@ -2459,11 +2459,12 @@ export fn main() void = {
 		let timeout: i32 = 0;
 		if (!p.animating && !ui_busy) {
 			timeout = p.wake_ms: i32;
-			if (timeout > 250) {
+			// 0 is "until input", not "do not wait"
+			if (timeout == 0 || timeout > 250) {
 				timeout = 250; // to check the theme once a second
 			};
-			if (a.u.prompt && timeout > 16) {
-				timeout = 16; // cursor blink in the dialog
+			if (a.u.prompt && timeout > 33) {
+				timeout = 33; // cursor blink in the dialog
 			};
 		};
 
@@ -2796,8 +2797,13 @@ export fn main() void = {
 			if (a.greet.sticky && (len(a.docs) > 1 || len(cur(&a).path) > 0 || cur(&a).ed.buf.length > 0)) {
 				greet_dismiss(&a.greet);
 			};
-			if (!a.th.retro && !previewing(&a) && greet_draw(&a.greet, &a.u, &a.ecv, &a.th)) {
-				p.animating = true;
+			if (!a.th.retro && !previewing(&a)) {
+				const g = greet_draw(&a.greet, &a.u, &a.ecv, &a.th, idle);
+				if (g == 1) {
+					p.animating = true;
+				} else if (g > 1 && (p.wake_ms == 0 || p.wake_ms > g)) {
+					p.wake_ms = g;
+				};
 			};
 		};
 		if (!p.animating && (lsp_wait || git_wait || len(a.l.clients) > 0)) {

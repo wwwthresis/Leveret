@@ -32,6 +32,9 @@ type greet = struct {
 
 def SHOW_MS: u64 = 3600;
 def FADE_MS: u64 = 700;
+// the letters have landed by then, what moves afterwards is slow
+def ENTRANCE_MS: u64 = 2500;
+def DRIFT_MS: u32 = 33;
 
 fn greet_new(ren: *opaque, fontpath: str, pt: f32, w: mood::when, name: str, sticky: bool) greet = {
 	const g = mood::greet(w, name);
@@ -150,14 +153,18 @@ fn glow(u: *ui, ren: *opaque, x: f32, y: f32, r: f32, col: theme::rgb, a: f32) v
 	};
 };
 
-// Draws the greeting inside the editor area of cv. Returns true while it still animates.
-fn greet_draw(g: *greet, u: *ui, cv: *canvas, th: *theme::theme) bool = {
+// Draws the greeting inside the editor area of cv. Returns how soon it wants the next
+// frame: 1 at once, 0 never. Left alone for a while, the scene holds still.
+fn greet_draw(g: *greet, u: *ui, cv: *canvas, th: *theme::theme, idle: u64) u32 = {
 	const now = sdl_get_ticks();
 	const fade = greet_alpha(g, now);
 	if (fade <= 0.0f32) {
-		return false;
+		return 0;
 	};
-	const t = ((now - g.born): f32) / 1000.0f32;
+	const age = now - g.born;
+	const rested = if (idle > anim::REST_AFTER) idle - anim::REST_AFTER else 0u64;
+	const still = g.gone_at == 0 && g.sticky && rested > 0;
+	const t = ((if (rested < age) age - rested else 0u64): f32) / 1000.0f32;
 	const s = cv.scale;
 	const ren = cv.ren;
 
@@ -208,7 +215,8 @@ fn greet_draw(g: *greet, u: *ui, cv: *canvas, th: *theme::theme) bool = {
 	const dim = mix(th.fg, th.bg, 0.22f32);
 	const sw = text_w(u, cv, g.subtitle);
 	draw_text(u, cv, g.subtitle, cv.ox + (cv.w - sw) / 2.0f32, ry + 14.0f32 * s, dim, sp * fade);
-	return true;
+	if (still) return 0;
+	return if (age < ENTRANCE_MS || fade < 1.0f32) 1 else DRIFT_MS;
 };
 
 // The effect behind the words.

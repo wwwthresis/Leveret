@@ -1683,9 +1683,6 @@ fn view_frame(
 	if (anim::absf(v.mascot_k - goal_k) > 0.001f32) {
 		moving = true;
 	};
-	if (bl.wait_ms == 0) {
-		moving = true;
-	};
 	const lex_more = v.lex_short;
 	v.lex_short = false;
 	return pace { animating = moving || lex_more, wake_ms = bl.wait_ms };

@@ -74,16 +74,23 @@ def BLINK_CYCLE: u64 = 1000;
 def BLINK_ON: u64 = 450;
 def BLINK_FADE: u64 = 150;
 def BLINK_OFF: u64 = 250;
+// a fade is short and dim, 30 frames a second are plenty
+def BLINK_STEP: u32 = 33;
+// nobody is typing for this long: the cursor stays lit and the window can rest
+export def REST_AFTER: u64 = 30000;
 
 export type blink = struct {
 	// Cursor opacity 0..1.
 	alpha: f32,
-	// How many milliseconds until it changes. 0 means it changes every frame.
+	// How many milliseconds until it changes.
 	wait_ms: u32,
 };
 
 // Blink state idle_ms milliseconds after the last input.
 export fn blink_at(idle_ms: u64) blink = {
+	if (idle_ms >= REST_AFTER) {
+		return blink { alpha = 1.0, wait_ms = 1000 };
+	};
 	const p = idle_ms % BLINK_CYCLE;
 	const fade_out_end = BLINK_ON + BLINK_FADE;
 	const off_end = fade_out_end + BLINK_OFF;
@@ -92,13 +99,13 @@ export fn blink_at(idle_ms: u64) blink = {
 	};
 	if (p < fade_out_end) {
 		const t = ((p - BLINK_ON): f32) / (BLINK_FADE: f32);
-		return blink { alpha = 1.0f32 - smooth(t), wait_ms = 0 };
+		return blink { alpha = 1.0f32 - smooth(t), wait_ms = BLINK_STEP };
 	};
 	if (p < off_end) {
 		return blink { alpha = 0.0, wait_ms = (off_end - p): u32 };
 	};
 	const t = ((p - off_end): f32) / (BLINK_FADE: f32);
-	return blink { alpha = smooth(t), wait_ms = 0 };
+	return blink { alpha = smooth(t), wait_ms = BLINK_STEP };
 };
 
 // ---- cursor trail ----
@@ -199,14 +206,16 @@ export fn blur_samples(dy: f32) int = {
 	const on = blink_at(100);
 	assert(on.alpha == 1.0 && on.wait_ms == 350);
 	const fading = blink_at(525);
-	assert(fading.alpha < 1.0 && fading.alpha > 0.0 && fading.wait_ms == 0);
+	assert(fading.alpha < 1.0 && fading.alpha > 0.0 && fading.wait_ms == 33);
 	const off = blink_at(700);
 	assert(off.alpha == 0.0 && off.wait_ms == 150);
 	const rising = blink_at(925);
-	assert(rising.alpha > 0.0 && rising.alpha < 1.0 && rising.wait_ms == 0);
+	assert(rising.alpha > 0.0 && rising.alpha < 1.0 && rising.wait_ms == 33);
 	// The cycle repeats.
 	assert(blink_at(1100).alpha == 1.0);
 	assert(blink_at(0).alpha == 1.0);
+	// fades are paced, and it stops blinking once left alone
+	assert(blink_at(REST_AFTER + 700).alpha == 1.0);
 };
 
 @test fn trail_corner_rates() void = {
