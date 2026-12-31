@@ -744,3 +744,13 @@ export fn ago(now: i64, then: i64) str = {
 	};
 	return plural(s / (365 * 86400), "year");
 };
+
+// Author date of every commit of the last year, one YYYY-MM-DD per line.
+export fn commit_dates(r: *repo) []u8 = {
+	const res = run(r.top, ["log", "--since=54 weeks ago", "--date=short", "--format=%ad"], false);
+	if (!res.ok) {
+		free(res.out);
+		return [];
+	};
+	return res.out;
+};
