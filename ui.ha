@@ -95,6 +95,7 @@ type action = enum u8 {
 	GIT_UNSTAGE_ALL,
 	THEME,
 	TRUST,
+	TRUST_GIT,
 	MENU_TREE,
 	GRAVE_NOTE,
 	GRAVE_ADD,
@@ -220,6 +221,8 @@ type ui = struct {
 	lsp_warn: size,
 
 	// Git for the tree colors and the status bar; the repository is owned by gitui.
+	// there is a repository here, but its folder is not trusted yet
+	git_locked: bool,
 	repo: nullable *git::repo,
 	git_branch: str,
 	git_ahead: size,
@@ -344,6 +347,7 @@ fn ui_new() ui = {
 		lsp_err = 0,
 		lsp_warn = 0,
 		repo = null,
+		git_locked = false,
 		git_branch = "",
 		git_ahead = 0,
 		git_behind = 0,

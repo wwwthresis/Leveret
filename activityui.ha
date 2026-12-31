@@ -14,6 +14,10 @@ fn activity_open(a: *app) void = {
 	const r = match (a.g.repo) {
 	case let r: *git::repo => yield r;
 	case null =>
+		if (len(a.g.locked) > 0) {
+			git_ask_trust(a);
+			return;
+		};
 		say(a, "Activity needs a git repository");
 		return;
 	};

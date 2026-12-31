@@ -95,6 +95,8 @@ fn run(dir: str, args: []str, keep_err: bool) result = {
 	defer free(argv);
 	// status and friends must not fight the user's own git for index.lock
 	append(argv, "--no-optional-locks")!;
+	// these two run commands or pick up a repository nobody asked for
+	append(argv, ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit"]...)!;
 	append(argv, args...)!;
 	let cmd = match (exec::cmd("git", argv...)) {
 	case let c: exec::command => yield c;

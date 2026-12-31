@@ -118,8 +118,14 @@ fn draw_git_panel(u: *ui, cv: *canvas, th: *theme::theme, w: f32, top: f32, bot:
 	const r = match (u.repo) {
 	case let r: *git::repo => yield r;
 	case null =>
-		const msg = "Not a git repository";
+		const msg = if (u.git_locked) "Folder not trusted" else "Not a git repository";
 		draw_text(u, cv, msg, (w - text_w(u, cv, msg)) / 2.0f32, top + 28.0f32 * s, dim, 1.0f32);
+		if (u.git_locked) {
+			const label = "Trust folder…";
+			const bw = button_w(u, cv, label);
+			flat_button(u, cv, th, action::TRUST_GIT, 0, label, (w - bw) / 2.0f32,
+				top + 38.0f32 * s + cv.lh, bw, cv.lh + 10.0f32 * s, true, true);
+		};
 		return;
 	};
 	// the sidebar's own clip, put back after the message field has used its own

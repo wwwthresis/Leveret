@@ -1231,6 +1231,8 @@ fn list_confirm(a: *app) void = {
 		};
 	case action::TRUST =>
 		build_trust_pick(a, at);
+	case action::TRUST_GIT =>
+		git_trust_pick(a, at);
 	case action::DELETE =>
 		if (at == 0) {
 			do_delete(a);
@@ -1573,6 +1575,8 @@ fn run_action(a: *app, act: action) void = {
 		cycle_opacity(a);
 	case action::ABOUT =>
 		a.u.about = true;
+	case action::TRUST_GIT =>
+		git_ask_trust(a);
 	case action::ACTIVITY =>
 		activity_open(a);
 	case action::CLOSE_ACTIVITY =>

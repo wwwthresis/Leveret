@@ -1,6 +1,8 @@
 // Git in the editor: tree colors and the status bar, change bars in the gutter, a peek at the
 // old text with stage/revert, jumping between changes and the blame of the cursor line.
 
+use session;
+use trust;
 use buffer;
 use bytes;
 use editor;
@@ -55,6 +57,10 @@ type gstate = struct {
 	repo: nullable *git::repo,
 	// folder the repository was opened from
 	dir: str,
+	// repository left alone until its folder is trusted, and the last one we said so about
+	locked: str,
+	told: str,
+	ask: str,
 	docs: []gdoc,
 	gen_seen: u64,
 	next_poll: u64,
@@ -90,6 +96,9 @@ fn git_new() gstate = gstate {
 	blame_on = true,
 	repo = null,
 	dir = "",
+	locked = "",
+	told = "",
+	ask = "",
 	docs = [],
 	gen_seen = 0,
 	next_poll = 0,
@@ -138,6 +147,8 @@ fn git_drop_repo(g: *gstate) void = {
 		free(g.dir);
 	};
 	g.dir = "";
+	if (len(g.locked) > 0) free(g.locked);
+	g.locked = "";
 	g.shown_path = "";
 	g.shown_rev = 0;
 	blame_drop(g);
@@ -164,6 +175,8 @@ fn git_finish(a: *app) void = {
 	git::forget_passphrase();
 	git_drop_repo(&a.g);
 	free(a.g.docs);
+	if (len(a.g.told) > 0) free(a.g.told);
+	if (len(a.g.ask) > 0) free(a.g.ask);
 };
 
 // Config: `git = off` leaves everything alone, `git.blame = off` hides the blame text.
@@ -258,6 +271,58 @@ fn gdoc_diff(gd: *gdoc, text: []u8) void = {
 	gd.rev += 1;
 };
 
+// Its config can name programs for git to run (hooks, filters and more), so a folder
+// that came from somewhere else is not handed to git before the user says so.
+fn git_load(a: *app, now: u64) void = {
+	const g = &a.g;
+	const top = match (git::find_top(g.dir)) {
+	case let t: str => yield t;
+	case void => return;
+	};
+	if (!trust::has(a.trusted, top)) {
+		g.locked = top;
+		if (top != g.told) {
+			if (len(g.told) > 0) free(g.told);
+			g.told = strings::dup(top)!;
+			notice(a, 1, "git", "Git is off", "This folder is not trusted yet. Click to decide.", action::TRUST_GIT, true);
+		};
+		return;
+	};
+	free(top);
+	match (git::open(g.dir)) {
+	case let r: git::repo =>
+		g.repo = alloc(r)!;
+		g.gen_seen = r.generation;
+		g.next_refresh = now + GIT_REFRESH_MS;
+	case void => void;
+	};
+};
+
+fn git_ask_trust(a: *app) void = {
+	if (len(a.g.locked) == 0) {
+		return;
+	};
+	if (len(a.g.ask) > 0) free(a.g.ask);
+	a.g.ask = fmt::asprintf("Trust {}?", paths::basename(a.g.locked))!;
+	// the dialog owns the list and frees it
+	let items: []str = [];
+	append(items, strings::dup("Trust this folder")!)!;
+	append(items, strings::dup("Keep git off")!)!;
+	ui_open_list(&a.u, action::TRUST_GIT, a.g.ask,
+		"Its git config can run any program.", items);
+};
+
+fn git_trust_pick(a: *app, at: size) void = {
+	ui_close_prompt(&a.u);
+	if (at != 0 || len(a.g.locked) == 0) {
+		return;
+	};
+	const next = trust::add(a.trusted, a.g.locked);
+	free(a.trusted);
+	a.trusted = next;
+	session::trusted_save(a.trusted);
+};
+
 // Per-frame work. Returns true while something is waiting to be recomputed, so the loop
 // wakes up in time.
 fn git_tick(a: *app) bool = {
@@ -265,25 +330,23 @@ fn git_tick(a: *app) bool = {
 	if (!g.on) {
 		a.u.repo = null;
 		a.u.git_branch = "";
+		a.u.git_locked = false;
 		return false;
 	};
 	const now = sdl_get_ticks();
 	const dir = git_wanted_dir(a);
-	if (dir != g.dir) {
+	const unlocked = len(g.locked) > 0 && trust::has(a.trusted, g.locked);
+	if (dir != g.dir || unlocked) {
+		// dir may point into g.dir, which the drop frees
+		const want = strings::dup(dir)!;
 		git_drop_repo(g);
-		if (len(dir) > 0) {
-			match (git::open(dir)) {
-			case let r: git::repo =>
-				g.repo = alloc(r)!;
-				g.dir = strings::dup(dir)!;
-				g.gen_seen = r.generation;
-				g.next_refresh = now + GIT_REFRESH_MS;
-			case void =>
-				// remembered, so a folder without a repository is not retried every frame
-				g.dir = strings::dup(dir)!;
-			};
+		// remembered, so a folder without a repository is not retried every frame
+		g.dir = want;
+		if (len(want) > 0) {
+			git_load(a, now);
 		};
 	};
+	a.u.git_locked = len(g.locked) > 0;
 	const r = match (g.repo) {
 	case let r: *git::repo => yield r;
 	case null =>

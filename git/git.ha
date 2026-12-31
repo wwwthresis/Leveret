@@ -61,6 +61,31 @@ export type repo = struct {
 
 fn dup(s: str) str = strings::dup(s)!;
 
+// Folder holding the `.git` that git would use for dir, found without running git,
+// so that trust can be asked for first. Caller frees.
+export fn find_top(dir: str) (str | void) = {
+	let at = match (os::realpath(dir)) {
+	case let p: str => yield p;
+	case fs::error => return;
+	};
+	// realpath hands out a static buffer
+	const full = strings::dup(at)!;
+	defer free(full);
+	at = full;
+	for (true) {
+		const dot = fmt::asprintf("{}/.git", if (at == "/") "" else at)!;
+		const found = os::exists(dot);
+		free(dot);
+		if (found) return strings::dup(at)!;
+		if (at == "/") return;
+		at = match (strings::rindex(at, '/')) {
+		case let i: size =>
+			yield if (i == 0) "/" else strings::fromutf8_unsafe(strings::toutf8(at)[..i]);
+		case => return;
+		};
+	};
+};
+
 // Opens the repository that contains dir, or returns void when there is none (or no git).
 export fn open(dir: str) (repo | void) = {
 	const res = run(dir, ["rev-parse", "--show-toplevel", "--absolute-git-dir"], false);

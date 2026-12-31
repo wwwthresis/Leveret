@@ -42,6 +42,11 @@ starts one: **Trust this folder and run**, **Run once** or **Don't run**. Only i
 runs without a question. The background check after a save never asks: in a folder you have not trusted
 it is skipped, and the bell says so once.
 
+Git has the same gate. A repository's `.git/config` can name programs for git to run (filters, hooks,
+`core.fsmonitor`), so in a folder you have not trusted Leveret does not call git at all: no branch, no
+change marks, no Git tab. A notification and the Git tab both offer **Trust folder…**. A clone never
+brings someone else's config with it; an archive or a copied folder does.
+
 Trusted folders are listed one per line in `~/.local/state/leveret/trusted`. Delete a line to take the
 trust back.
 

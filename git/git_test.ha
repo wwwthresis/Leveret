@@ -248,3 +248,15 @@ fn fixture() void = {
 	forget_passphrase();
 	assert(len(helper) == 0 && len(secret) == 0);
 };
+
+@test fn top_is_found_without_git() void = {
+	const base = "/tmp/leveret-find-top-test";
+	const sub = "/tmp/leveret-find-top-test/repo/a/b";
+	os::mkdirs(sub, 0o700)!;
+	os::mkdirs("/tmp/leveret-find-top-test/repo/.git", 0o700)!;
+	defer os::rmdirall(base)!;
+	const top = find_top(sub) as str;
+	defer free(top);
+	assert(strings::hassuffix(top, "/leveret-find-top-test/repo"));
+	assert(find_top("/tmp/leveret-find-top-test/missing") is void);
+};
