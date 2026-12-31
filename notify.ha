@@ -498,4 +498,4 @@ fn news_check(a: *app) void = {
 	ui_notify(&a.u, 0, "news", title, NEWS, action::NONE, false, false);
 };
 
-def NEWS: str = "- smooth scroll, scrollbar, minimap\n- build panel: Ctrl+Shift+B, F8\n- this bell: saves, git, builds\n- faster graph, editor fixes";
+def NEWS: str = "- a rabbit that watches your cursor\n- Project, Activity: a year of commits\n- git waits until you trust a folder\n- much less CPU when idle";
