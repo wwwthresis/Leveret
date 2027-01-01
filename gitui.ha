@@ -1,7 +1,6 @@
 // Git in the editor: tree colors and the status bar, change bars in the gutter, a peek at the
 // old text with stage/revert, jumping between changes and the blame of the cursor line.
 
-use session;
 use trust;
 use buffer;
 use bytes;
@@ -57,10 +56,8 @@ type gstate = struct {
 	repo: nullable *git::repo,
 	// folder the repository was opened from
 	dir: str,
-	// repository left alone until its folder is trusted, and the last one we said so about
+	// repository left alone until its folder is trusted
 	locked: str,
-	told: str,
-	ask: str,
 	docs: []gdoc,
 	gen_seen: u64,
 	next_poll: u64,
@@ -97,8 +94,6 @@ fn git_new() gstate = gstate {
 	repo = null,
 	dir = "",
 	locked = "",
-	told = "",
-	ask = "",
 	docs = [],
 	gen_seen = 0,
 	next_poll = 0,
@@ -175,8 +170,6 @@ fn git_finish(a: *app) void = {
 	git::forget_passphrase();
 	git_drop_repo(&a.g);
 	free(a.g.docs);
-	if (len(a.g.told) > 0) free(a.g.told);
-	if (len(a.g.ask) > 0) free(a.g.ask);
 };
 
 // Config: `git = off` leaves everything alone, `git.blame = off` hides the blame text.
@@ -281,11 +274,7 @@ fn git_load(a: *app, now: u64) void = {
 	};
 	if (!trust::has(a.trusted, top)) {
 		g.locked = top;
-		if (top != g.told) {
-			if (len(g.told) > 0) free(g.told);
-			g.told = strings::dup(top)!;
-			notice(a, 1, "git", "Git is off", "This folder is not trusted yet. Click to decide.", action::TRUST_GIT, true);
-		};
+		trust_warn(a, top);
 		return;
 	};
 	free(top);
@@ -296,31 +285,6 @@ fn git_load(a: *app, now: u64) void = {
 		g.next_refresh = now + GIT_REFRESH_MS;
 	case void => void;
 	};
-};
-
-fn git_ask_trust(a: *app) void = {
-	if (len(a.g.locked) == 0) {
-		return;
-	};
-	if (len(a.g.ask) > 0) free(a.g.ask);
-	a.g.ask = fmt::asprintf("Trust {}?", paths::basename(a.g.locked))!;
-	// the dialog owns the list and frees it
-	let items: []str = [];
-	append(items, strings::dup("Trust this folder")!)!;
-	append(items, strings::dup("Keep git off")!)!;
-	ui_open_list(&a.u, action::TRUST_GIT, a.g.ask,
-		"Its git config can run any program.", items);
-};
-
-fn git_trust_pick(a: *app, at: size) void = {
-	ui_close_prompt(&a.u);
-	if (at != 0 || len(a.g.locked) == 0) {
-		return;
-	};
-	const next = trust::add(a.trusted, a.g.locked);
-	free(a.trusted);
-	a.trusted = next;
-	session::trusted_save(a.trusted);
 };
 
 // Per-frame work. Returns true while something is waiting to be recomputed, so the loop

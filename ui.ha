@@ -95,7 +95,7 @@ type action = enum u8 {
 	GIT_UNSTAGE_ALL,
 	THEME,
 	TRUST,
-	TRUST_GIT,
+	TRUST_FOLDER,
 	MENU_TREE,
 	GRAVE_NOTE,
 	GRAVE_ADD,
@@ -200,6 +200,7 @@ const project_items: [_]item = [
 	item { label = "Window opacity", hint = "", act = action::OPACITY },
 	item { label = "Language servers…", hint = "", act = action::LSP_LIST },
 	item { label = "Activity…", hint = "", act = action::ACTIVITY },
+	item { label = "Trust folder…", hint = "", act = action::TRUST_FOLDER },
 	item { label = "About Leveret", hint = "", act = action::ABOUT },
 ];
 

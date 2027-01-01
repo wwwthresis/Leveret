@@ -158,6 +158,7 @@ fn new_doc(e: editor::editor, path: str) doc = doc {
 // Hare has no closures, so action handlers receive *app.
 type app = struct {
 	pet: petui,
+	tr: trustui,
 	act: activityui,
 	docs: []doc,
 	active: size,
@@ -1231,8 +1232,8 @@ fn list_confirm(a: *app) void = {
 		};
 	case action::TRUST =>
 		build_trust_pick(a, at);
-	case action::TRUST_GIT =>
-		git_trust_pick(a, at);
+	case action::TRUST_FOLDER =>
+		trust_pick(a, at);
 	case action::DELETE =>
 		if (at == 0) {
 			do_delete(a);
@@ -1575,8 +1576,8 @@ fn run_action(a: *app, act: action) void = {
 		cycle_opacity(a);
 	case action::ABOUT =>
 		a.u.about = true;
-	case action::TRUST_GIT =>
-		git_ask_trust(a);
+	case action::TRUST_FOLDER =>
+		trust_ask(a);
 	case action::ACTIVITY =>
 		activity_open(a);
 	case action::CLOSE_ACTIVITY =>
@@ -2338,6 +2339,7 @@ export fn main() void = {
 	};
 	let a = app {
 		pet = petui_new(cfg.pet),
+		tr = trustui_new(),
 		act = activityui { ... },
 		docs = [],
 		active = 0,
@@ -2890,6 +2892,7 @@ export fn main() void = {
 	edit_close(&a, true);
 	free(shown_path);
 	petui_finish(&a.pet);
+	trustui_finish(&a.tr);
 	gview_finish(&a.gv);
 	ui_finish(&a.u);
 	view_finish(&a.v);

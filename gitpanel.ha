@@ -123,7 +123,7 @@ fn draw_git_panel(u: *ui, cv: *canvas, th: *theme::theme, w: f32, top: f32, bot:
 		if (u.git_locked) {
 			const label = "Trust folder…";
 			const bw = button_w(u, cv, label);
-			flat_button(u, cv, th, action::TRUST_GIT, 0, label, (w - bw) / 2.0f32,
+			flat_button(u, cv, th, action::TRUST_FOLDER, 0, label, (w - bw) / 2.0f32,
 				top + 38.0f32 * s + cv.lh, bw, cv.lh + 10.0f32 * s, true, true);
 		};
 		return;

@@ -4,6 +4,7 @@ use editor;
 use fmt;
 use intel;
 use lsp;
+use paths;
 use strings;
 use theme;
 
@@ -163,7 +164,8 @@ fn client_of(a: *app, lang: str) (*lclient | void) = {
 		for (let s .. argv) free(s);
 		free(argv);
 	};
-	const root = if (len(a.root) > 0) a.root else base_dir(a);
+	// not the folder selected in the tree: trust was checked for this one
+	const root = if (len(a.root) > 0) a.root else paths::dirname(cur(a).path);
 	match (lsp::start(argv, root, lang)) {
 	case let c: lsp::client =>
 		const lc = alloc(lclient { lang = strings::dup(lang)!, c = c })!;
@@ -204,6 +206,8 @@ fn lsp_for_doc(a: *app) (*lclient | void) = {
 	if (len(d.path) == 0 || huge(d)) return;
 	const lang = lsp::language_id(d.path);
 	if (len(lang) == 0) return;
+	// a server builds and loads what the project tells it to
+	if (len(lsp_blocked(a, d.path)) > 0) return;
 	return client_of(a, lang);
 };
 
@@ -285,6 +289,16 @@ fn lsp_tick(a: *app) bool = {
 		if (!c.c.ready) waiting = true;
 	case void =>
 		a.u.lsp_state = 0;
+		const lang = if (len(d.path) > 0 && !builtin(a)) lsp::language_id(d.path) else "";
+		if (len(lang) > 0) {
+			const folder = lsp_blocked(a, d.path);
+			// say it only when there is a server that would have started
+			if (a.tr.fresh && len(folder) > 0 && !server_off(l, lang)
+					&& len(lsp::installed(lang, server_override(l, lang))) > 0) {
+				trust_warn(a, folder);
+			};
+			a.tr.fresh = false;
+		};
 	};
 	if (builtin(a)) {
 		a.u.lsp_name = "hare";
