@@ -1,6 +1,7 @@
 // Interface around the editor: toolbar with menus, project panel (file tree with resizable width),
 // status bar, name input dialog, "About Leveret" window and popup messages.
 
+use charset;
 use anim;
 use fmt;
 use fuzzy;
@@ -96,6 +97,7 @@ type action = enum u8 {
 	THEME,
 	TRUST,
 	TRUST_FOLDER,
+	CHARSET,
 	MENU_TREE,
 	GRAVE_NOTE,
 	GRAVE_ADD,
@@ -330,6 +332,7 @@ type ui = struct {
 	lang_name: str,
 	modified: bool,
 	crlf: bool,
+	enc: charset::kind,
 	line: size,
 	col: size,
 	opacity_pct: u32,
@@ -422,6 +425,7 @@ fn ui_new() ui = {
 		lang_name = "Text",
 		modified = false,
 		crlf = false,
+		enc = charset::kind::UTF8,
 		line = 1,
 		col = 1,
 		opacity_pct = 92,
@@ -1310,7 +1314,9 @@ fn draw_status(u: *ui, cv: *canvas, th: *theme::theme) void = {
 	// Clicking the position opens "Go to line".
 	add_hit(u, action::GOTO_LINE, 0, x - 6.0f32 * s, y, pw + 12.0f32 * s, h);
 	x += pw + 18.0f32 * s;
-	x += draw_text(u, cv, "UTF-8", x, ty, dim, 1.0f32) + 14.0f32 * s;
+	const ew = draw_text(u, cv, charset::name(u.enc), x, ty, dim, 1.0f32);
+	add_hit(u, action::CHARSET, 0, x - 6.0f32 * s, y, ew + 12.0f32 * s, h);
+	x += ew + 14.0f32 * s;
 	x += draw_text(u, cv, if (u.crlf) "CRLF" else "LF", x, ty, dim, 1.0f32) + 18.0f32 * s;
 	if (len(u.git_branch) > 0) {
 		const gc = if (u.git_conflict > 0) git_color(git::state::CONFLICT) else th.accent;

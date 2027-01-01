@@ -1,6 +1,7 @@
 // Git in the editor: tree colors and the status bar, change bars in the gutter, a peek at the
 // old text with stage/revert, jumping between changes and the blame of the cursor line.
 
+use charset;
 use trust;
 use buffer;
 use bytes;
@@ -386,8 +387,8 @@ fn git_tick(a: *app) bool = {
 	if (!gd.loaded || gd.gen != r.generation) {
 		free(gd.base);
 		free(gd.index);
-		gd.base = git::base_text(r, gd.rel);
-		gd.index = git::index_text(r, gd.rel);
+		gd.base = decoded(git::base_text(r, gd.rel), d.ed.enc);
+		gd.index = decoded(git::index_text(r, gd.rel), d.ed.enc);
 		gd.gen = r.generation;
 		gd.loaded = true;
 		gd.fresh = false;
@@ -723,6 +724,11 @@ fn git_stage_hunk(a: *app) void = {
 	};
 	const h = gd.hunks[g.peek_idx];
 	const d = cur(a);
+	// the hunk would be written to the index as UTF-8
+	if (d.ed.enc != charset::kind::UTF8) {
+		say(a, "Only UTF-8 files can be staged change by change: stage the whole file");
+		return;
+	};
 	const text = buffer::to_bytes(&d.ed.buf);
 	defer free(text);
 	match (git::stage_hunk(r, gd.rel, gd.index, text, h.new_start, h.new_len)) {

@@ -1,3 +1,4 @@
+use charset;
 use builder;
 use buffer;
 use config;
@@ -999,6 +1000,16 @@ fn do_save(a: *app) void = {
 		notice(a, 1, "files", "File changed on disk", paths::basename(d.path), action::NONE, false);
 		return;
 	};
+	match (unsavable(&d.ed)) {
+	case let r: rune =>
+		const m = fmt::asprintf("'{}' does not fit {}: click the encoding below to change it",
+			r, charset::name(d.ed.enc))!;
+		defer free(m);
+		say(a, m);
+		notice(a, 2, "files", "Not saved", m, action::NONE, true);
+		return;
+	case void => void;
+	};
 	if (save(&d.ed, d.path)) {
 		pet::saved(&a.pet.p, sdl_get_ticks());
 		d.disk = stamp_of(d.path);
@@ -1096,9 +1107,12 @@ fn reload_doc(a: *app, i: size) void = {
 	};
 	defer free(data);
 	const old = d.ed.cur;
-	d.ed.crlf = editor::looks_crlf(data);
-	d.ed.indent = editor::detect_indent(data);
-	editor::replace_text(&d.ed, 0, d.ed.buf.length, data);
+	d.ed.enc = kind_for(data, d.ed.enc);
+	const text = charset::decode(data, d.ed.enc);
+	defer free(text);
+	d.ed.crlf = editor::looks_crlf(text);
+	d.ed.indent = editor::detect_indent(text);
+	editor::replace_text(&d.ed, 0, d.ed.buf.length, text);
 	editor::set_cursor(&d.ed, old, false);
 	editor::mark_saved(&d.ed);
 	d.disk = stamp_of(d.path);
@@ -1255,6 +1269,8 @@ fn list_confirm(a: *app) void = {
 		build_trust_pick(a, at);
 	case action::TRUST_FOLDER =>
 		trust_pick(a, at);
+	case action::CHARSET =>
+		charset_pick(a, at);
 	case action::DELETE =>
 		if (at == 0) {
 			do_delete(a);
@@ -1599,6 +1615,8 @@ fn run_action(a: *app, act: action) void = {
 		a.u.about = true;
 	case action::TRUST_FOLDER =>
 		trust_ask(a);
+	case action::CHARSET =>
+		charset_ask(a);
 	case action::ACTIVITY =>
 		activity_open(a);
 	case action::CLOSE_ACTIVITY =>
@@ -2733,6 +2751,7 @@ export fn main() void = {
 		a.u.file_path = cur(&a).path;
 		a.u.lang_name = if (cur(&a).pic != null) "Image" else syntax::name(a.v.lang);
 		a.u.modified = cur(&a).ed.modified;
+		a.u.enc = cur(&a).ed.enc;
 		a.u.crlf = cur(&a).ed.crlf;
 		delete(a.u.tab_paths[..]);
 		delete(a.u.tab_mod[..]);

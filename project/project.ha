@@ -1,5 +1,7 @@
 // project: walking a project folder for quick open and project-wide search.
 
+use bytes;
+use charset;
 use atomic;
 use fs;
 use io;
@@ -130,7 +132,8 @@ export fn grep(root: str, files: []str, needle: str, cap: size) []hit = {
 	for (let i = 0z; i < len(files) && len(out) < cap; i += 1) {
 		const full = strings::concat(root, "/", files[i])!;
 		defer free(full);
-		const data = match (read_small(full)) {
+		let enc = charset::kind::UTF8;
+		const data = match (read_small(full, &enc)) {
 		case let d: []u8 =>
 			yield d;
 		case void =>
@@ -194,7 +197,8 @@ export fn matching(root: str, files: []str, needle: str) ([]str, size) = {
 		if (!within(base, full)) {
 			continue;
 		};
-		const data = match (read_small(full)) {
+		let enc = charset::kind::UTF8;
+		const data = match (read_small(full, &enc)) {
 		case let d: []u8 =>
 			yield d;
 		case void =>
@@ -228,7 +232,8 @@ export fn replace(root: str, files: []str, needle: str, repl: str) (size, size) 
 		if (!within(base, full)) {
 			continue;
 		};
-		const data = match (read_small(full)) {
+		let enc = charset::kind::UTF8;
+		const data = match (read_small(full, &enc)) {
 		case let d: []u8 =>
 			yield d;
 		case void =>
@@ -240,17 +245,24 @@ export fn replace(root: str, files: []str, needle: str, repl: str) (size, size) 
 		if (n == 0) {
 			continue;
 		};
-		if (atomic::write(full, out)) {
-			swapped += n;
-		} else {
+		// written back in the encoding it came in, or not at all
+		match (charset::encode(out, enc)) {
+		case let bytes: []u8 =>
+			if (atomic::write(full, bytes)) {
+				swapped += n;
+			} else {
+				failed += 1;
+			};
+			free(bytes);
+		case charset::unmappable =>
 			failed += 1;
 		};
 	};
 	return (swapped, failed);
 };
 
-// File contents, or void for unreadable, too big or binary files.
-fn read_small(path: str) ([]u8 | void) = {
+// File contents as UTF-8, or void for unreadable, too big or binary files.
+fn read_small(path: str, enc: *charset::kind) ([]u8 | void) = {
 	const st = match (os::stat(path)) {
 	case let st: fs::filestat =>
 		yield st;
@@ -273,13 +285,16 @@ fn read_small(path: str) ([]u8 | void) = {
 	case io::error =>
 		return void;
 	};
-	for (let i = 0z; i < len(data) && i < 8000; i += 1) {
-		if (data[i] == 0) {
-			free(data);
+	defer free(data);
+	*enc = charset::detect(data);
+	const text = charset::decode(data, *enc);
+	for (let i = 0z; i < len(text) && i < 8000; i += 1) {
+		if (text[i] == 0) {
+			free(text);
 			return void;
 		};
 	};
-	return data;
+	return text;
 };
 
 // A trimmed copy of the line, cut on a character boundary.
@@ -422,8 +437,26 @@ fn snippet(line: []u8) str = {
 	for (let (name, want) .. check) {
 		const p = strings::concat(root, "/", name)!;
 		defer free(p);
-		const got = read_small(p) as []u8;
+		let enc = charset::kind::UTF8;
+		const got = read_small(p, &enc) as []u8;
 		defer free(got);
 		assert(strings::fromutf8_unsafe(got) == want);
 	};
+};
+
+@test fn replace_keeps_the_encoding() void = {
+	const root = "/tmp/leveret-replace-cp1251";
+	os::mkdirs(root, 0o700)!;
+	defer os::rmdirall(root)!;
+	const path = "/tmp/leveret-replace-cp1251/a.txt";
+	// "кот old"
+	assert(atomic::write(path, [0xea, 0xee, 0xf2, ' ', 'o', 'l', 'd', '\n']));
+	const (swapped, failed) = replace(root, ["a.txt"], "old", "дом");
+	assert(swapped == 1 && failed == 0);
+	const f = os::open(path)!;
+	defer io::close(f)!;
+	const got = io::drain(f)!;
+	defer free(got);
+	const want: [_]u8 = [0xea, 0xee, 0xf2, ' ', 0xe4, 0xee, 0xec, '\n'];
+	assert(bytes::equal(got, want));
 };

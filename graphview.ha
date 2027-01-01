@@ -362,7 +362,7 @@ fn source_of(a: *app, path: str) ([]u8 | void) = {
 	if (di < len(a.docs)) {
 		return buffer::to_bytes(&a.docs[di].ed.buf);
 	};
-	return read_file(path);
+	return read_text(path);
 };
 
 // Cards: a few lines of code from every node, dedented, and the card size.

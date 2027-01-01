@@ -1,5 +1,6 @@
 // editor: cursor, selection, edit history and editing commands on top of buffer.
 
+use charset;
 use buffer;
 use bytes;
 use strings;
@@ -47,6 +48,8 @@ export type editor = struct {
 	saved: int,
 	// New lines are inserted as \r\n.
 	crlf: bool,
+	// What the file is written back as; the buffer itself is always UTF-8.
+	enc: charset::kind,
 	// Indent unit found in the file; empty when it gave no clear answer.
 	indent: str,
 	undo_stack: []edit,
@@ -63,6 +66,7 @@ export fn new(buf: buffer::buffer) editor = editor {
 	modified = false,
 	saved = 0,
 	crlf = false,
+	enc = charset::kind::UTF8,
 	indent = "",
 	undo_stack = [],
 	redo_stack = [],
@@ -230,6 +234,13 @@ fn sync_modified(e: *editor) void = {
 export fn mark_saved(e: *editor) void = {
 	e.saved = len(e.undo_stack): int;
 	e.modified = false;
+};
+
+// The same text will be other bytes on disk, so it counts as unsaved.
+export fn set_encoding(e: *editor, k: charset::kind) void = {
+	e.enc = k;
+	e.saved = -1;
+	e.modified = true;
 };
 
 // Puts the edit into the history (possibly merging).
