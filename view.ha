@@ -442,16 +442,34 @@ fn fill_scratch(v: *view, src: []u8) void = {
 };
 
 // Text width in pixels.
-fn text_width(font: *opaque, s: []u8) f32 = {
-	if (len(s) == 0) {
-		return 0.0;
-	};
+// SDL_ttf 3.2 drops the second half of a flag that ends a string, a trailing space brings it back.
+fn ends_in_flag(s: []u8) bool = {
+	const n = len(s);
+	return n >= 4 && s[n - 4] == 0xf0 && s[n - 3] == 0x9f && s[n - 2] == 0x87 && s[n - 1] >= 0xa6;
+};
+
+fn raw_width(font: *opaque, s: []u8) f32 = {
 	let w: int = 0;
 	let h: int = 0;
 	if (!ttf_get_string_size(font, &s[0]: *const c::char, len(s), &w, &h)) {
 		return 0.0;
 	};
 	return w: f32;
+};
+
+fn text_width(font: *opaque, s: []u8) f32 = {
+	if (len(s) == 0) {
+		return 0.0;
+	};
+	if (!ends_in_flag(s)) {
+		return raw_width(font, s);
+	};
+	let padded: []u8 = [];
+	defer free(padded);
+	append(padded, s...)!;
+	append(padded, ' ')!;
+	const space: [1]u8 = [' '];
+	return raw_width(font, padded) - raw_width(font, space);
 };
 
 // Past this many bytes a line is shown cut off: a minified file with one 20 MB line would
@@ -652,7 +670,15 @@ fn refresh_row(
 	};
 
 	const white = color { r = 255, g = 255, b = 255, a = 255 };
-	match (ttf_render_text_blended(font, &src[0]: *const c::char, len(src), white)) {
+	let text: []u8 = src;
+	let padded: []u8 = [];
+	defer free(padded);
+	if (ends_in_flag(src)) {
+		append(padded, src...)!;
+		append(padded, ' ')!;
+		text = padded;
+	};
+	match (ttf_render_text_blended(font, &text[0]: *const c::char, len(text), white)) {
 	case let s: *opaque =>
 		row.tex = sdl_create_texture_from_surface(ren, s);
 		sdl_destroy_surface(s);
