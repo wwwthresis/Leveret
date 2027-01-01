@@ -26,6 +26,8 @@
 - Pictures (PNG, JPEG, GIF, BMP, WebP, QOI, TGA, ICO) open as an image tab, not as text: wheel to zoom,
   drag to move, `0` fit, `1` 100%, double click toggles.
 
+With a split (Ctrl+\), drag the divider to change the widths; double-click it to halve them again.
+
 ## Preview
 `Ctrl+Shift+V`, or the **Preview** button in the corner of the editor, shows the file the way it is meant to be read. **Edit > Preview to the side** keeps the text on the left and the result on the right: it follows what you type and where the cursor is.
 

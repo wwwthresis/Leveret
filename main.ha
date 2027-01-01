@@ -221,6 +221,9 @@ type app = struct {
 	earea: canvas,
 	// Split editor: a.v and a.active are always the focused pane, the other one lives here.
 	split: bool,
+	// share of the width the left pane takes, and whether the divider is being dragged
+	split_at: f32,
+	split_drag: bool,
 	v2: view,
 	other: size,
 	// The focused pane is the right one.
@@ -371,12 +374,31 @@ fn split_live(a: *app) bool = a.split && !a.gv.active && a.other < len(a.docs);
 fn pane_canvas(a: *app, right: bool) canvas = {
 	let c = a.earea;
 	const gap = 2.0f32 * a.scale;
-	const half = (a.earea.w - gap) / 2.0f32;
-	c.w = half;
+	const left = (a.earea.w - gap) * a.split_at;
+	c.w = left;
 	if (right) {
-		c.ox = a.earea.ox + half + gap;
+		c.ox = a.earea.ox + left + gap;
+		c.w = a.earea.w - gap - left;
 	};
 	return c;
+};
+
+def SPLIT_MIN: f32 = 0.2;
+
+fn divider_x(a: *app) f32 = a.earea.ox + pane_canvas(a, false).w;
+
+// The grip reaches into the right pane, so the left one keeps its scrollbar.
+fn over_divider(a: *app, x: f32, y: f32) bool = {
+	if (!split_live(a) || ui_modal(&a.u) || a.u.menu != action::NONE) {
+		return false;
+	};
+	const mid = divider_x(a);
+	return x >= mid - 1.0f32 && x < mid + 8.0f32 * a.scale && y >= a.earea.oy && y < a.earea.oy + a.earea.h;
+};
+
+fn split_move(a: *app, x: f32) void = {
+	const k = (x - a.earea.ox) / a.earea.w;
+	a.split_at = if (k < SPLIT_MIN) SPLIT_MIN else if (k > 1.0f32 - SPLIT_MIN) 1.0f32 - SPLIT_MIN else k;
 };
 
 // Gives the focus to the other pane: views and documents trade places so the rest of the
@@ -460,8 +482,7 @@ fn in_other_pane(a: *app, x: f32) bool = {
 	if (!split_live(a)) {
 		return false;
 	};
-	const mid = a.earea.ox + a.earea.w / 2.0f32;
-	return (x >= mid) != a.right;
+	return (x >= divider_x(a)) != a.right;
 };
 
 fn switch_tab(a: *app, i: size) void = {
@@ -2385,6 +2406,8 @@ export fn main() void = {
 		ecv = page0,
 		earea = page0,
 		split = false,
+		split_at = 0.5,
+		split_drag = false,
 		v2 = view_new(),
 		other = 0,
 		right = false,
@@ -2540,6 +2563,10 @@ export fn main() void = {
 						lsp_hover_clear(&a);
 					};
 					bpanel_move(&a, mxp, myp);
+					if (a.split_drag) {
+						split_move(&a, mxp);
+						a.last_input = sdl_get_ticks();
+					};
 					if (a.term.selecting || a.term.resizing) {
 						tpanel_move(&a, mxp, myp, a.term_area_h, a.term_area_bottom);
 					};
@@ -2574,6 +2601,13 @@ export fn main() void = {
 					if (act == action::EDITOR) {
 						if (a.gv.active) {
 							graph_down(&a, mxp, myp, m.clicks, 1);
+						} else if (over_divider(&a, mxp, myp)) {
+							// a double click puts it back in the middle
+							if (m.clicks >= 2) {
+								a.split_at = 0.5;
+							} else {
+								a.split_drag = true;
+							};
 						} else {
 							if (in_other_pane(&a, mxp)) {
 								swap_panes(&a);
@@ -2590,6 +2624,7 @@ export fn main() void = {
 					a.bp.resizing = false;
 					ui_mouse_up(&a.u);
 					a.dragging_text = false;
+					a.split_drag = false;
 					a.v.drag = 0;
 					match (cur(&a).pic) {
 					case let pv: *picview =>
@@ -2790,7 +2825,9 @@ export fn main() void = {
 				// A preview is there to be read, so it stays bright.
 				if (!rendered) fill(ren, ocv.ox, ocv.oy, ocv.w, ocv.h, a.th.bg, 0.3f32);
 				const mid = if (a.right) ocv.ox + ocv.w else a.ecv.ox + a.ecv.w;
-				fill(ren, mid, ecv.oy, 2.0f32 * a.scale, ecv.h, mix(a.th.bg, a.th.fg, 0.25f32), 1.0f32);
+				const grip = a.split_drag || over_divider(&a, a.u.mx, a.u.my);
+				fill(ren, mid, ecv.oy, 2.0f32 * a.scale, ecv.h,
+					if (grip) a.th.accent else mix(a.th.bg, a.th.fg, 0.25f32), 1.0f32);
 				p.animating = p.animating || q.animating;
 				if (q.wake_ms != 0 && (p.wake_ms == 0 || q.wake_ms < p.wake_ms)) {
 					p.wake_ms = q.wake_ms;
@@ -2863,6 +2900,8 @@ export fn main() void = {
 		let ck = ui_cursor_kind(&a.u);
 		if (a.gv.active) {
 			ck = graph_cursor(&a, ck);
+		} else if (a.split_drag || (ck == CURSOR_TEXT && over_divider(&a, a.u.mx, a.u.my))) {
+			ck = CURSOR_EW_RESIZE;
 		} else if (ck == CURSOR_TEXT && (over_bars(&a) || pv_at(&a, a.u.mx) is size)) {
 			ck = CURSOR_DEFAULT;
 		};
