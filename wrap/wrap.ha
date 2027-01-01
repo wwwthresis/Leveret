@@ -1,3 +1,4 @@
+use grapheme;
 use strings;
 
 // Soft wrap on a grid of character cells. Pixels are the view's business, this only decides
@@ -69,6 +70,10 @@ export fn rows(text: []u8, cols: size, tab: size, starts: nullable *[]size) size
 	let brk_at = 0z;
 	let brk_col = 0z;
 	let have_brk = false;
+	// start of the current character, a row is never cut inside one
+	let at_c = 0z;
+	let col_c = 0z;
+	let g = grapheme::state { ... };
 	let i = 0z;
 	for (i < n) {
 		const (r, w) = decode(text, i);
@@ -77,10 +82,14 @@ export fn rows(text: []u8, cols: size, tab: size, starts: nullable *[]size) size
 		if (r == 9) {
 			adv = tab - col % tab;
 		};
+		if (!grapheme::joins(&g, r)) {
+			at_c = i;
+			col_c = col;
+		};
 		// a space that does not fit hangs at the end of its row
-		if (!space && col + adv - row_col > cols && col > row_col) {
-			let at = i;
-			let at_col = col;
+		if (!space && col + adv - row_col > cols && col_c > row_col) {
+			let at = at_c;
+			let at_col = col_c;
 			if (have_brk && brk_at > row_at) {
 				at = brk_at;
 				at_col = brk_col;
@@ -158,6 +167,13 @@ fn breaks(s: str, cols: size) []size = {
 	const c = breaks("e\u0301e\u0301", 2);
 	defer free(c);
 	assert(len(c) == 0);
+};
+
+@test fn clusters_stay_whole() void = {
+	// a flag is two code points of 4 bytes: at 3 cells the second flag moves down whole
+	const b = breaks("\U0001f1f7\U0001f1fa\U0001f1ef\U0001f1f5", 3);
+	defer free(b);
+	assert(len(b) == 1 && b[0] == 8);
 };
 
 @test fn crlf_and_broken_bytes() void = {

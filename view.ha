@@ -1237,7 +1237,7 @@ fn view_hit(v: *view, cv: *canvas, ed: *editor::editor, px: f32, py: f32) size =
 	let pos = sa;
 	let prev = base;
 	for (pos < sz) {
-		const nxt = buffer::next_char(b, pos);
+		const nxt = buffer::next_cluster(b, pos);
 		const w = prefix_width(v, cv.font, b, ls, nxt);
 		if (x < (prev + w) / 2.0f32) {
 			return pos;
@@ -1247,7 +1247,7 @@ fn view_hit(v: *view, cv: *canvas, ed: *editor::editor, px: f32, py: f32) size =
 	};
 	// past the end of a soft row: stay on it, the next offset belongs to the row below
 	if (!last_seg && sz > sa) {
-		return buffer::prev_char(b, sz);
+		return buffer::prev_cluster(b, sz);
 	};
 	return sz;
 };
@@ -1286,7 +1286,7 @@ fn view_move_rows(v: *view, cv: *canvas, ed: *editor::editor, dir: int, extend: 
 	let prev = base;
 	let found = false;
 	for (pos < sz) {
-		const nxt = buffer::next_char(b, pos);
+		const nxt = buffer::next_cluster(b, pos);
 		const w = prefix_width(v, cv.font, b, tls, nxt);
 		if (base + v.want_x < (prev + w) / 2.0f32) {
 			found = true;
@@ -1296,7 +1296,7 @@ fn view_move_rows(v: *view, cv: *canvas, ed: *editor::editor, dir: int, extend: 
 		pos = nxt;
 	};
 	if (!found && !last_seg && sz > sa) {
-		pos = buffer::prev_char(b, sz);
+		pos = buffer::prev_cluster(b, sz);
 	};
 	editor::set_cursor(ed, pos, extend);
 	v.want_cur = ed.cur;
@@ -1589,7 +1589,7 @@ fn view_frame(
 				let to = if (m.to < sz) m.to else sz;
 				if (to <= from) {
 					// empty range: underline the character it points at
-					to = if (from < sz) buffer::next_char(b, from) else from;
+					to = if (from < sz) buffer::next_cluster(b, from) else from;
 				};
 				const x0 = prefix_width(v, font, b, ls, from);
 				let x1 = prefix_width(v, font, b, ls, to);

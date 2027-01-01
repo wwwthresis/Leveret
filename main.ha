@@ -2237,10 +2237,8 @@ fn column_of(ed: *editor::editor) size = {
 	const b = &ed.buf;
 	const ls = buffer::line_start(b, buffer::line_of(b, ed.cur));
 	let col = 1z;
-	for (let i = ls; i < ed.cur; i += 1) {
-		if ((buffer::byte_at(b, i) & 0xC0) != 0x80) {
-			col += 1;
-		};
+	for (let i = ls; i < ed.cur; i = buffer::next_cluster(b, i)) {
+		col += 1;
 	};
 	return col;
 };

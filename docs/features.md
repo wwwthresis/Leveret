@@ -12,6 +12,7 @@
 - Right-click a file or folder in the tree for new file, new folder, rename and delete. Delete asks first and cannot be undone.
 - Encodings: UTF-8 (with or without BOM), UTF-16, Windows-1251 and Windows-1252 are detected on open and kept on save. Click the encoding in the status bar to convert the file or reopen it in another one. A save that would lose characters is refused. Staging single changes in git works for UTF-8 files only.
 - Characters the editor font lacks come from fallback fonts: emoji from the bundled Noto Emoji (monochrome), CJK and symbols from Noto/DejaVu when installed (`noto-fonts-cjk` on Arch).
+- Accented letters, emoji sequences and flags behave as one character: the cursor, selection, Backspace and wrapping never split them.
 - Long lines wrap in Markdown and text files (`wrap = on` wraps everything, `Alt+Z` flips it for one file). Up and Down move by screen rows.
 - Split editor (`Ctrl+\`): two panes side by side, each with its own file, scroll and cursor; click a pane or press `F6` to move the focus, and the tabs change what the focused pane shows. Drag the divider to change the widths, double-click it to halve them again.
 - Scrollbar and minimap: drag the thumb, or click or drag the minimap (git changes show along its edge); the wheel and jumps ease in and out. `minimap = off` hides the map

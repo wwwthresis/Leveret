@@ -102,7 +102,7 @@ fn column_of(b: *buffer::buffer, off: size) size = {
 	let p = buffer::line_start(b, line);
 	let col = 0z;
 	for (p < off) {
-		p = buffer::next_char(b, p);
+		p = buffer::next_cluster(b, p);
 		col += 1;
 	};
 	return col;
@@ -114,7 +114,7 @@ fn offset_at(b: *buffer::buffer, line: size, col: size) size = {
 	let p = buffer::line_start(b, line);
 	let c = 0z;
 	for (p < end && c < col) {
-		p = buffer::next_char(b, p);
+		p = buffer::next_cluster(b, p);
 		c += 1;
 	};
 	return p;
@@ -467,7 +467,7 @@ export fn backspace(e: *editor) void = {
 		return;
 	};
 	let none: []u8 = [];
-	const prev = buffer::prev_char(&e.buf, e.cur);
+	const prev = buffer::prev_cluster(&e.buf, e.cur);
 	replace(e, prev, e.cur - prev, none);
 };
 
@@ -481,7 +481,7 @@ export fn delete_next(e: *editor) void = {
 		return;
 	};
 	let none: []u8 = [];
-	const next = buffer::next_char(&e.buf, e.cur);
+	const next = buffer::next_cluster(&e.buf, e.cur);
 	replace(e, e.cur, next - e.cur, none);
 };
 
@@ -504,7 +504,7 @@ export fn move_left(e: *editor, extend: bool) void = {
 		sync_col(e);
 		return;
 	};
-	e.cur = buffer::prev_char(&e.buf, e.cur);
+	e.cur = buffer::prev_cluster(&e.buf, e.cur);
 	sync_col(e);
 	settle(e, extend);
 };
@@ -518,7 +518,7 @@ export fn move_right(e: *editor, extend: bool) void = {
 		sync_col(e);
 		return;
 	};
-	e.cur = buffer::next_char(&e.buf, e.cur);
+	e.cur = buffer::next_cluster(&e.buf, e.cur);
 	sync_col(e);
 	settle(e, extend);
 };
@@ -625,7 +625,7 @@ export fn select_word(e: *editor, pos: size) void = {
 		hi += 1;
 	};
 	if (lo == hi && hi < b.length && buffer::byte_at(b, hi) != 10) {
-		hi = buffer::next_char(b, hi);
+		hi = buffer::next_cluster(b, hi);
 	};
 	set_selection(e, lo, hi);
 };
@@ -666,6 +666,18 @@ fn content_is(e: *editor, want: str) bool = {
 	assert(e.cur == 15);
 	move_up(&e, 2, false);
 	assert(e.cur == 5);
+};
+
+@test fn characters_are_deleted_whole() void = {
+	// an accented letter and a flag
+	let e = with_text("e\u0301\U0001f1f7\U0001f1fa");
+	defer finish(&e);
+	move_end(&e, false);
+	backspace(&e);
+	assert(e.cur == 3 && e.buf.length == 3);
+	move_home(&e, false);
+	delete_next(&e);
+	assert(e.buf.length == 0);
 };
 
 @test fn edges() void = {
