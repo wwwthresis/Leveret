@@ -93,8 +93,8 @@ Not there yet: a command palette, LSP rename and references, git push, pull and 
 
 ## Contributing
 
-Issues and pull requests are welcome. Keep the core free of GUI code, keep commits small, run the
-tests. Layout and test commands are in [docs/development.md](docs/development.md).
+Issues and pull requests are welcome. Keep the core free of GUI code, keep commits small, run
+`./test.sh`. The layout is described in [docs/development.md](docs/development.md).
 
 ## License and credits
 

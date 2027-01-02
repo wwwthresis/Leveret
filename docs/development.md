@@ -3,38 +3,25 @@
 ## Project layout
 
 ```
-main.ha, ui.ha, view.ha   window, input, rendering of the editor
-graphview.ha              the graph canvas (GUI)
-graphindex.ha             background indexing for the graph (GUI)
-graphlsp.ha               link checking with a language server (GUI)
-petui.ha                  the rabbit in the corner (GUI)
-activityui.ha             the activity window (GUI)
-pet/                      what the rabbit feels (no GUI)
-activity/                 a year of commits as a grid (no GUI)
-gitui.ha                  git marks, peek and blame in the editor (GUI)
-buildpanel.ha             build panel and problem marks (GUI)
-minimap.ha                scrollbar and minimap (GUI)
-notify.ha, feed.ha        the bell, cards and the news feed (GUI)
-picview.ha                image tabs (GUI)
-graph/                    graph model, layout, focus and filters (no GUI)
-indexer/                  reads a project into a graph piece by piece (no GUI)
-editor/, buffer/          text editing core
-syntax/                   table-driven lexer
-search/, fuzzy/           find in text, fuzzy matching for pick lists
-paths/, tree/, project/   path helpers, project tree, file list and project search
-config/, session/         config file, saved session, recent files, backups
-term/, json/, lsp/        pty and terminal emulator, JSON, language server client
-builder/, news/           running a build and reading its messages; news.json parsing (no GUI)
-intel/, git/              Hare analyzer; git status, diff, blame and staging (no GUI)
-theme/, anim/             colors and animation
-packaging/, tools/        desktop file, PKGBUILD, icon generator
+src/app/       the window: input, rendering and everything that draws (GUI)
+src/text/      editing core: buffer, editor, wrap, grapheme, charset, syntax, search, fuzzy
+src/code/      understanding code: graph, indexer, intel, lsp, builder, preview, json
+src/system/    the outside world: files, project tree, config, session, trust, git, term
+src/extras/    the rabbit, activity, news, graveyard, themes, animation
+assets/        fonts and pictures
+packaging/     desktop file and PKGBUILD
+tools/         icon generator, shared build settings
 ```
 
-The editing core and the graph model do not depend on SDL, so they can be tested on their own:
+Only `src/app` depends on SDL. Every other folder in `src/` is a Hare module on its own, and
+`tools/env.sh` puts the groups on `HAREPATH`, so the code says `use buffer;` wherever the module lives.
+
+Build and test:
 
 ```sh
-for m in buffer editor graph syntax search config session json intel theme fuzzy project anim news git wrap trust atomic graveyard preview indexer pet activity; do hare test ./$m; done
-for m in term lsp builder; do hare test -lc ./$m; done   # libc for the pty and pipes
+./build.sh              # builds ./leveret
+./test.sh               # every module
+./test.sh editor git    # only these
 ```
 
 ## Limits of the graph
