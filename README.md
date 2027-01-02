@@ -9,8 +9,8 @@
 
 # Leveret
 
-A small native code editor written in [Hare](https://harelang.org).<br>
-No Electron, no JVM, no web view. One rabbit.
+A leveret is a young hare. This one edits code.<br>
+It shows your project as a map, and lets you work right on it.
 
 [Install](#install) &nbsp; [Features](docs/features.md) &nbsp; [Shortcuts](docs/shortcuts.md) &nbsp; [Configuration](docs/configuration.md)
 
@@ -18,7 +18,8 @@ No Electron, no JVM, no web view. One rabbit.
 
 </div>
 
-Leveret edits code the way you expect from a fast editor, and has a second view where folders, files
+Leveret is a small native editor written in [Hare](https://harelang.org), with no Electron, JVM or web
+view. It edits code the way you expect from a fast editor, and has a second view where folders, files
 and functions become cards on an endless canvas, joined by arrows. You can edit inside a card and the
 change lands in the real file.
 
