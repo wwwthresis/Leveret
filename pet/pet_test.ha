@@ -44,3 +44,25 @@
 	assert(gaze(50.0, 100.0) == 0.5);
 	assert(gaze(-900.0, 100.0) == -1.0);
 };
+
+@test fn follows_smoothly_and_arrives() void = {
+	let x = follow(0.0, 1.0, 16);
+	assert(x > 0.0 && x < 0.5);
+	for (let i = 0; i < 100; i += 1) x = follow(x, 1.0, 16);
+	assert(x == 1.0);
+};
+
+@test fn muzzle_sits_between_the_cheeks() void = {
+	const f = face(mood::IDLE, false);
+	const eyes = match (pupils(f)) {
+	case let p: ((size, size), (size, size)) => yield p;
+	case void => abort();
+	};
+	match (muzzle(f)) {
+	case let m: (size, size) => assert(m.0 < (eyes.0).0 && m.1 > (eyes.1).1);
+	case void => abort();
+	};
+	assert(muzzle(face(mood::PETTED, false)) is void);
+	assert(shy(mood::IDLE, true) == mood::SHY);
+	assert(shy(mood::FAILED, true) == mood::FAILED);
+};

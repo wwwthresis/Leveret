@@ -17,6 +17,8 @@ export type mood = enum u8 {
 	ASLEEP,
 	SNOW,
 	PETTED,
+	// the cursor came close
+	SHY,
 };
 
 def TYPING_MS: u64 = 1500;
@@ -24,6 +26,8 @@ def FLOW_AFTER_MS: u64 = 20000;
 def SLEEP_AFTER_MS: u64 = 120000;
 def BLINK_EVERY_MS: u64 = 4000;
 def BLINK_MS: u64 = 150;
+// how quickly it turns after the cursor, larger is lazier
+def FOLLOW_MS: f32 = 90.0;
 
 export type pet = struct {
 	// a short reaction and when it wears off
@@ -91,6 +95,10 @@ export fn mood_at(p: *pet, now: u64, idle: u64, hour: int, month: int) mood = {
 	return mood::IDLE;
 };
 
+// only a resting rabbit gets bashful, news and sleep come first
+export fn shy(m: mood, near: bool) mood =
+	if (near && (m == mood::IDLE || m == mood::SNOW)) mood::SHY else m;
+
 export fn blinking(m: mood, now: u64) bool =
 	(m == mood::IDLE || m == mood::SNOW) && now % BLINK_EVERY_MS >= BLINK_EVERY_MS - BLINK_MS;
 
@@ -111,6 +119,7 @@ export fn face(m: mood, blink: bool) str = {
 	case mood::ASLEEP => yield "૮꒰ ˶- ˕ -˶ ꒱ა zZ";
 	case mood::SNOW => yield "૮꒰ ˶• ༝ •˶ ꒱ა ❄";
 	case mood::PETTED => yield "૮꒰ྀི∩´ ᵕ `∩꒱ྀིა ♡";
+	case mood::SHY => yield "૮꒰ ˶> ᵕ <˶ ꒱ა ♡";
 	};
 };
 
@@ -134,6 +143,33 @@ export fn gaze(d: f32, reach: f32) f32 = {
 	const k = d / reach;
 	return if (k < -1.0) -1.0f32 else if (k > 1.0) 1.0f32 else k;
 };
+
+// One step of the turn from `at` towards `to`, the same speed at any frame rate.
+export fn follow(at: f32, to: f32, dt: u64) f32 = {
+	const next = at + (to - at) * (dt: f32 / (dt: f32 + FOLLOW_MS));
+	const left = to - next;
+	// land on the target, or an idle window would creep towards it forever
+	return if (left < 0.01 && left > -0.01) to else next;
+};
+
+// Bytes between the cheeks' outline: the part that turns like a muzzle. Faces with paws over
+// it move as one piece.
+export fn muzzle(face: str) ((size, size) | void) = {
+	const hay = strings::toutf8(face);
+	const open = strings::toutf8("꒰ ");
+	const from = match (bytes::index(hay, open)) {
+	case let i: size => yield i + len(open);
+	case void => return;
+	};
+	match (bytes::index(hay[from..], strings::toutf8(" ꒱"))) {
+	case let n: size => return (from, from + n);
+	case void => return;
+	};
+};
+
+// ears droop when there is nothing to be cheerful about
+export fn ears_down(m: mood) bool =
+	m == mood::FAILED || m == mood::ASLEEP || m == mood::YAWN || m == mood::SHY;
 
 // happy moods jump
 export fn hops(m: mood) bool =
