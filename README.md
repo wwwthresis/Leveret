@@ -1,146 +1,107 @@
 <div align="center">
 
-<img src="docs/logo.png" width="128" alt="Leveret mascot">
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/rabbit-dark.svg">
+  <img src="docs/rabbit-light.svg" width="260" alt="The Leveret rabbit, drawn with characters">
+</picture>
 
 # Leveret
 
-### A cozy, native code editor that can show your project as a living graph.
+A small native code editor written in [Hare](https://harelang.org).<br>
+No Electron, no JVM, no web view. One rabbit.
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-8b9bf0?style=flat-square)](LICENSE)
-[![Written in Hare](https://img.shields.io/badge/written%20in-Hare-b99cf0?style=flat-square)](https://harelang.org)
-[![SDL3](https://img.shields.io/badge/UI-SDL3-6cc4a1?style=flat-square)](https://libsdl.org)
-[![Platform: Linux](https://img.shields.io/badge/platform-Linux-e0b36a?style=flat-square)](#supported-platforms)
+[Install](#install) &nbsp; [Features](docs/features.md) &nbsp; [Shortcuts](docs/shortcuts.md) &nbsp; [Configuration](docs/configuration.md)
+
+<br>
 
 </div>
 
----
-
-**No Electron, no JVM, no web view.** Leveret is a small native editor written in [Hare](https://harelang.org) with SDL3.
-It keeps what you expect from a fast editor, and adds a second view where functions and types become
-cards on an infinite canvas, connected by arrows. You can edit code right inside those cards, and the
+Leveret edits code the way you expect from a fast editor, and has a second view where folders, files
+and functions become cards on an endless canvas, joined by arrows. You can edit inside a card and the
 change lands in the real file.
-
-- [Install](#install)
-- [Run](#run)
-- [Build](#build)
-- [Why Leveret](#why-leveret)
-- [Features](#features)
-- [More info](#more-info)
-- [Network](#network)
-- [Supported platforms](#supported-platforms)
-- [Roadmap](#roadmap)
-- [Contributing](#contributing)
-- [Credits](#credits)
-- [License](#license)
 
 ## Install
 
-Leveret needs [Hare](https://harelang.org/installation/) 0.26.3, SDL3, SDL3_ttf and SDL3_image.
-
-#### Arch Linux and derivatives (CachyOS, EndeavourOS, Manjaro)
+Arch Linux, CachyOS, EndeavourOS, Manjaro:
 
 ```sh
 sudo pacman -S --needed hare sdl3 sdl3_ttf sdl3_image git
 git clone https://github.com/wwwthresis/Leveret
 cd Leveret
-./install.sh        # builds and installs to ~/.local, no root needed
+./install.sh              # builds and installs to ~/.local, no root
 ```
 
-There is also a `PKGBUILD` in [`packaging/arch`](packaging/arch):
+Then `leveret`, `leveret file.ha` or `leveret path/to/project`.
+Other distributions and the `PKGBUILD` are covered in [docs/install.md](docs/install.md).
 
-```sh
-cd packaging/arch && makepkg -si
-```
+## What is inside
 
-#### Other distributions
+**Editing.** Tabs and split panes, quick open, search and replace across the project, highlighting for
+about twenty languages, minimap, preview for Markdown, CSV, JSON and SVG. UTF-8, UTF-16,
+Windows-1251 and 1252.
 
-Package names for Fedora, Debian/Ubuntu and openSUSE, and the `PREFIX`, `DESTDIR` and `--uninstall`
-options of the installer are in [`docs/install.md`](docs/install.md).
+**Code graph.** `Ctrl+Shift+G` maps the project. Focus on one function and its neighbours, filter,
+edit in place.
 
-## Run
+**Tools.** A real terminal, a build panel that underlines compiler errors, git with staging, blame and
+commits, language servers for whatever you have installed.
 
-```sh
-leveret                 # empty window
-leveret file.ha         # open a file
-leveret path/to/project # open a folder as a project
-```
+**Memory.** Roll code back, note why in one line, and meet that note again the next time you open the
+function.
 
-## Build
+**Looks.** Follows the Caelestia color scheme, translucent on compositors with blur, themes in plain files.
 
-```sh
-./build.sh              # builds ./leveret
-```
+Everything in detail: [docs/features.md](docs/features.md).
 
-The editing core and the graph model do not depend on SDL, so they are tested on their own,
-see [`docs/development.md`](docs/development.md).
+## The rabbit
 
-## Why Leveret
+It lives in the corner of the editor, turns after your cursor and glances at whatever you just opened.
+Click to pet it, `pet = off` if you would rather work alone.
 
-Folders and files are a poor map of how code really fits together.
+| face | when |
+|:---:|---|
+| ૮꒰ ˶• ༝ •˶ ꒱ა | nothing much is going on |
+| ૮꒰ ˶• ˕ •˶ ꒱ა | you are typing |
+| ૮꒰ ˶> ˕ <˶ ꒱ა | you have not stopped for a while |
+| ૮꒰ ˶• ༝ •˶ ꒱ა ･･･ | the build is running |
+| ૮꒰ ˶ᵔ ᗜ ᵔ˶ ꒱ა ♪ | it passed |
+| ૮꒰ ˶╥ ﹏ ╥˶ ꒱ა | it did not |
+| ૮꒰ ˶ˆ ᗜ ˆ˶ ꒱ა ✧ | commit or push |
+| ૮꒰ ˶- ˕ -˶ ꒱ა zZ | you went for a walk |
+| ૮꒰ ˶• ༝ •˶ ꒱ა ❄ | December |
+| ૮꒰ྀི∩´ ᵕ \`∩꒱ྀིა ♡ | you petted it |
 
-- **Fast and light.** Native binary, software-friendly rendering, smooth at hundreds of symbols.
-- **Pretty by default.** Translucent window, animated caret, soft scrolling, colors that follow your desktop theme.
-- **Open.** Fully open source, small codebase, easy to read and hack on.
+It only redraws when something changes, so an idle editor stays idle.
 
-## Features
+## Trust and network
 
-- **Editor.** Tabs, split panes, fuzzy quick open, search in project, syntax highlighting for about twenty languages, scrollbar and minimap.
-- **Preview.** Markdown, CSV, JSON and SVG shown as they are meant to be read, beside the text if you like.
-- **Code graph.** `Ctrl+Shift+G` turns the project into a map of folders, files and cards, with neighbourhood focus, filters and editing right inside a card.
-- **Build panel.** `Ctrl+Shift+B` runs your build; compiler errors are underlined in the code, marked in the gutter and one click away.
-- **Terminal.** A real shell on a pseudo-terminal under the editor.
-- **Git.** Gutter marks, peek, blame, a Git tab with staging and commits, no plugin.
-- **Language servers.** Diagnostics, hover, completion and go to definition for whatever server is installed; Hare has a built-in analyzer. A menu shows which servers are installed and types the install command for you to run.
-- **Attempt graveyard.** Roll code back, note why in one line, and see it (with the old code) the next time you open that function.
-- **Notifications.** A bell with a log of saves, commits and builds, and an optional news feed.
-- **Themes.** Built-in themes and your own theme files, including an old-desktop `retro` look.
+A folder you have not trusted runs no git, no language server and no build command, because their
+config files can run programs.
 
-Screenshots and the full list are in [`docs/features.md`](docs/features.md).
+Leveret itself makes one request: [`news.json`](news.json) from this repository, at start and every
+30 minutes, to show announcements. `news = off` stops it.
 
-## More info
+## Status
 
-- [Features](docs/features.md): everything above in detail
-- [Configuration](docs/configuration.md): the config file, environment variables and themes
-- [Keyboard shortcuts](docs/shortcuts.md)
-- [Installing](docs/install.md): package names per distribution
-- [Development](docs/development.md): project layout, tests, limits of the graph
-- [Announcements](docs/announcements.md): how `news.json` works
+Linux on x86_64 and aarch64, needs Hare 0.26.3, SDL3, SDL3_ttf and SDL3_image. Arch is the main
+target, other distributions are tested less, macOS and Windows are not tried.
 
-## Network
-
-Leveret talks to the network in one place only: at start and every 30 minutes it fetches
-[`news.json`](news.json) from this repository with `curl`, to show announcements. Nothing is sent
-besides the request itself, and a failure is silent. Put `news = off` in the config to disable it.
-Language servers and `git` are local programs and do whatever they do on their own.
-
-## Supported platforms
-
-- [x] Linux, x86_64 and aarch64, Arch Linux is the main target
-- [ ] Other Linux distributions: expected to work if Hare 0.26.3 and SDL3 are available, tested less
-- [ ] macOS, Windows: not tried
-
-## Roadmap
-
-- [ ] Command palette
-- [ ] Project-wide replace, resizable split panes
-- [ ] LSP: rename, references, code actions, signature help
-- [ ] Git: push, pull and switching branches
+Not there yet: a command palette, LSP rename and references, git push, pull and branches.
 
 ## Contributing
 
-Leveret is fully open source. Issues and pull requests are welcome.
-Keep the core free of GUI code, keep commits small, and run the tests before sending a change.
+Issues and pull requests are welcome. Keep the core free of GUI code, keep commits small, run the
+tests. Layout and test commands are in [docs/development.md](docs/development.md).
 
-## License
+## License and credits
 
-Leveret's source code is released under the [MIT License](LICENSE).
+Code is [MIT](LICENSE).
 
-## Credits
-
-- **Mascot.** The rabbit is Harriet, the mascot of the [Hare](https://harelang.org) language. It is artwork of the Hare project
-  and is *not* covered by Leveret's license; follow the Hare project's terms if you reuse it.
-- **File icons.** [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme), MIT, see [`assets/ICONS-LICENSE.txt`](assets/ICONS-LICENSE.txt).
-- Built with [Hare](https://harelang.org) and [SDL3](https://libsdl.org). Inspired by Zed, Helix and Lapce.
-
-The greeting uses Playfair Display Italic under the SIL Open Font License (`assets/GREETING-FONT-LICENSE.txt`).
-Emoji are drawn with Noto Emoji, also under the OFL (`assets/EMOJI-FONT-LICENSE.txt`).
+The rabbit drawing used as the app icon is Harriet, the [Hare](https://harelang.org) mascot. It belongs
+to the Hare project and is not covered by this license.
+File icons: [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme), MIT ([license](assets/ICONS-LICENSE.txt)).
+Fonts under the OFL: [Playfair Display](assets/GREETING-FONT-LICENSE.txt), [Noto Emoji](assets/EMOJI-FONT-LICENSE.txt),
+[Noto](assets/KAOMOJI-FONT-LICENSE.txt) for the character rabbit.
+Inspired by Zed, Helix and Lapce.
