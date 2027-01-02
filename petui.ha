@@ -43,6 +43,19 @@ type petui = struct {
 	running: bool,
 	branch: str,
 	ahead: size,
+	// what was open last frame; nothing is news on the very first one
+	shown: shown,
+	primed: bool,
+};
+
+type shown = struct {
+	term: bool,
+	build: bool,
+	git: bool,
+	find: bool,
+	preview: bool,
+	split: bool,
+	tabs: size,
 };
 
 fn petui_new(on: bool) petui = petui {
@@ -69,6 +82,8 @@ fn petui_new(on: bool) petui = petui {
 	running = false,
 	branch = "",
 	ahead = 0,
+	shown = shown { ... },
+	primed = false,
 };
 
 fn petui_finish(r: *petui) void = {
@@ -87,11 +102,43 @@ fn petui_finish(r: *petui) void = {
 	drop(r.branch);
 };
 
+fn pet_notice(a: *app, now: u64) void = {
+	const r = &a.pet;
+	const cur_ui = shown {
+		term = a.term.open,
+		build = a.bp.open,
+		git = a.u.sb_mode == 1,
+		find = a.u.find,
+		preview = previewing(a),
+		split = a.split,
+		tabs = len(a.docs),
+	};
+	const was = r.shown;
+	r.shown = cur_ui;
+	if (!r.primed) {
+		r.primed = true;
+		return;
+	};
+	if (cur_ui.tabs > was.tabs) {
+		const m = if (len(cur(a).path) == 0) pet::mood::NEW_TAB else pet::mood::FILE;
+		pet::opened(&r.p, m, now);
+	};
+	if (cur_ui.split && !was.split) pet::opened(&r.p, pet::mood::SPLIT, now);
+	// switching tabs can land on a preview that was already on, that is no news
+	if (cur_ui.preview && !was.preview && cur_ui.tabs == was.tabs) pet::opened(&r.p, pet::mood::PREVIEW, now);
+	if (cur_ui.find && !was.find) pet::opened(&r.p, pet::mood::FIND, now);
+	if (cur_ui.git && !was.git) pet::opened(&r.p, pet::mood::GIT, now);
+	if (cur_ui.term && !was.term) pet::opened(&r.p, pet::mood::TERMINAL, now);
+	if (cur_ui.build && !was.build) pet::opened(&r.p, pet::mood::BUILD_PANEL, now);
+};
+
 // Once per frame, before the build output is read.
 fn pet_watch(a: *app) void = {
 	const r = &a.pet;
 	if (!r.on) return;
 	const now = sdl_get_ticks();
+	// first, so that a build that opens its panel shows the build, not the panel
+	pet_notice(a, now);
 
 	const serial = cur(a).ed.last.serial;
 	if (r.doc == a.active && serial != r.serial && now - a.last_input < 500) {
@@ -292,18 +339,26 @@ fn pet_draw(a: *app, cv: *canvas, th: *theme::theme) u64 = {
 		lift = 4.0f32 * b * (1.0f32 - b) * (1.0f32 - k) * 14.0f32 * s;
 	};
 
-	// the font is tall because of the ears, the plate hugs only the face
+	// the font is tall because of the ears, the plate hugs only what is visible
 	const pad = 8.0f32 * s;
+	const head_room = r.ears_h * 0.5f32;
 	const rest_x = cx - r.w / 2.0f32;
 	const rest_y = cy - ph / 2.0f32;
 	// the whole rabbit leans after the cursor
 	const x = rest_x + r.lx * 5.0f32 * s;
 	const y = rest_y + r.ly * 3.0f32 * s - lift;
+	const words = pet::phrase(m);
+	const words_w = if (len(words) == 0) 0.0f32 else text_w(&a.u, cv, words) + pad;
 	const reacting = m != pet::mood::IDLE && m != pet::mood::SNOW && m != pet::mood::ASLEEP;
 	const col = if (m == pet::mood::PETTED) th.accent else th.fg;
+	rrect(&a.u, cv.ren, x - pad - words_w, y - head_room, r.w + 2.0f32 * pad + words_w, ph + head_room,
+		10.0f32 * s, th.bg, if (reacting) 0.85f32 else 0.6f32);
+	if (len(words) > 0) {
+		draw_text(&a.u, cv, words, x - words_w, y + (ph - cv.lh) / 2.0f32, th.fg, 0.75f32);
+	};
 	match (r.ears) {
 	case let ears: *opaque =>
-		// ears swing furthest; they are drawn first so the plate covers their roots
+		// ears swing furthest
 		const droop = if (pet::ears_down(m)) 5.0f32 * s else 0.0f32;
 		// over the head, not over the middle of whatever trails after the face
 		const (m0, m1) = r.muzzle;
@@ -319,15 +374,13 @@ fn pet_draw(a: *app, cv: *canvas, th: *theme::theme) u64 = {
 		sdl_render_texture(cv.ren, ears, null, &at);
 	case null => void;
 	};
-	rrect(&a.u, cv.ren, x - pad, y, r.w + 2.0f32 * pad, ph, 10.0f32 * s,
-		th.bg, if (reacting) 0.85f32 else 0.6f32);
 	sdl_set_texture_color_mod(tex, col.r, col.g, col.b);
 	sdl_set_texture_alpha_mod(tex, if (reacting) 255u8 else 210u8);
 	// glyphs sit high in the line: the marks below them are Tibetan and deep
 	const dst = frect { x = x, y = y + (ph - r.h) / 2.0f32 + r.h * 0.12f32, w = r.w, h = r.h };
 	pet_face(a, tex, &dst);
 	// the button stays put, a target that dodges the cursor is no fun
-	add_hit(&a.u, action::PET, 0, rest_x - pad, rest_y, r.w + 2.0f32 * pad, ph);
+	add_hit(&a.u, action::PET, 0, rest_x - pad, rest_y - head_room, r.w + 2.0f32 * pad, ph + head_room);
 
 	if (hopping || turning) return 1;
 	return pet::next_change(&r.p, now, idle, when.hour);
