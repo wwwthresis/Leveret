@@ -12,7 +12,8 @@ def PET_FONT_SCALE: f32 = 1.45;
 def PET_MASCOT_W: f32 = 180.0;
 // how far the cursor has to be for it to turn all the way
 def PET_LOOK_REACH: f32 = 250.0;
-def PET_SHY_RADIUS: f32 = 55.0;
+// how long it stares at something that just opened
+def PET_STARE_MS: u64 = 1600;
 
 type petui = struct {
 	p: pet::pet,
@@ -46,6 +47,9 @@ type petui = struct {
 	// what was open last frame; nothing is news on the very first one
 	shown: shown,
 	primed: bool,
+	// the direction of that new thing, and until when it holds the gaze
+	stare: (f32, f32),
+	stare_until: u64,
 };
 
 type shown = struct {
@@ -84,6 +88,8 @@ fn petui_new(on: bool) petui = petui {
 	ahead = 0,
 	shown = shown { ... },
 	primed = false,
+	stare = (0.0, 0.0),
+	stare_until = 0,
 };
 
 fn petui_finish(r: *petui) void = {
@@ -100,6 +106,13 @@ fn petui_finish(r: *petui) void = {
 	case null => void;
 	};
 	drop(r.branch);
+};
+
+// Turn towards (x, y), -1 to 1 as seen from the corner; gasp for the larger things.
+fn pet_stare(r: *petui, x: f32, y: f32, gasp: bool, now: u64) void = {
+	r.stare = (x, y);
+	r.stare_until = now + PET_STARE_MS;
+	if (gasp) pet::opened(&r.p, now);
 };
 
 fn pet_notice(a: *app, now: u64) void = {
@@ -119,17 +132,16 @@ fn pet_notice(a: *app, now: u64) void = {
 		r.primed = true;
 		return;
 	};
-	if (cur_ui.tabs > was.tabs) {
-		const m = if (len(cur(a).path) == 0) pet::mood::NEW_TAB else pet::mood::FILE;
-		pet::opened(&r.p, m, now);
-	};
-	if (cur_ui.split && !was.split) pet::opened(&r.p, pet::mood::SPLIT, now);
+	// later ones win when several things happen at once
+	if (cur_ui.find && !was.find) pet_stare(r, 0.3, -1.0, false, now);
+	if (cur_ui.git && !was.git) pet_stare(r, -1.0, -0.2, false, now);
+	if (cur_ui.split && !was.split) pet_stare(r, -1.0, -0.4, false, now);
 	// switching tabs can land on a preview that was already on, that is no news
-	if (cur_ui.preview && !was.preview && cur_ui.tabs == was.tabs) pet::opened(&r.p, pet::mood::PREVIEW, now);
-	if (cur_ui.find && !was.find) pet::opened(&r.p, pet::mood::FIND, now);
-	if (cur_ui.git && !was.git) pet::opened(&r.p, pet::mood::GIT, now);
-	if (cur_ui.term && !was.term) pet::opened(&r.p, pet::mood::TERMINAL, now);
-	if (cur_ui.build && !was.build) pet::opened(&r.p, pet::mood::BUILD_PANEL, now);
+	if (cur_ui.preview && !was.preview && cur_ui.tabs == was.tabs) pet_stare(r, -1.0, -0.4, false, now);
+	// the tab bar is up and to the left, the panels are underneath
+	if (cur_ui.tabs > was.tabs) pet_stare(r, -0.8, -1.0, true, now);
+	if (cur_ui.term && !was.term) pet_stare(r, -0.4, 1.0, true, now);
+	if (cur_ui.build && !was.build) pet_stare(r, -0.4, 1.0, true, now);
 };
 
 // Once per frame, before the build output is read.
@@ -299,7 +311,7 @@ fn pet_draw(a: *app, cv: *canvas, th: *theme::theme) u64 = {
 	const now = sdl_get_ticks();
 	const idle = now - a.last_input;
 	const when = mood::now();
-	let m = pet::mood_at(&r.p, now, idle, when.hour, when.month);
+	const m = pet::mood_at(&r.p, now, idle, when.hour, when.month);
 
 	// where it rests, before any leaning or jumping: what the cursor is measured from
 	const ph = cv.lh + 8.0f32 * s;
@@ -309,10 +321,13 @@ fn pet_draw(a: *app, cv: *canvas, th: *theme::theme) u64 = {
 	const seen = (a.u.mx != 0.0f32 || a.u.my != 0.0f32) && m != pet::mood::ASLEEP;
 	const ax = a.u.mx - cx;
 	const ay = a.u.my - cy;
-	const near = PET_SHY_RADIUS * s;
-	m = pet::shy(m, seen && ax * ax + ay * ay < near * near);
-	const tx = if (seen) pet::gaze(ax, PET_LOOK_REACH * s) else 0.0f32;
-	const ty = if (seen) pet::gaze(ay, PET_LOOK_REACH * s) else 0.0f32;
+	const staring = now < r.stare_until;
+	let tx = if (seen) pet::gaze(ax, PET_LOOK_REACH * s) else 0.0f32;
+	let ty = if (seen) pet::gaze(ay, PET_LOOK_REACH * s) else 0.0f32;
+	if (staring) {
+		tx = r.stare.0;
+		ty = r.stare.1;
+	};
 	// a long sleep between frames must not turn into one jump
 	const dt = if (now - r.frame > 33) 33u64 else now - r.frame;
 	r.frame = now;
@@ -347,15 +362,10 @@ fn pet_draw(a: *app, cv: *canvas, th: *theme::theme) u64 = {
 	// the whole rabbit leans after the cursor
 	const x = rest_x + r.lx * 5.0f32 * s;
 	const y = rest_y + r.ly * 3.0f32 * s - lift;
-	const words = pet::phrase(m);
-	const words_w = if (len(words) == 0) 0.0f32 else text_w(&a.u, cv, words) + pad;
 	const reacting = m != pet::mood::IDLE && m != pet::mood::SNOW && m != pet::mood::ASLEEP;
 	const col = if (m == pet::mood::PETTED) th.accent else th.fg;
-	rrect(&a.u, cv.ren, x - pad - words_w, y - head_room, r.w + 2.0f32 * pad + words_w, ph + head_room,
+	rrect(&a.u, cv.ren, x - pad, y - head_room, r.w + 2.0f32 * pad, ph + head_room,
 		10.0f32 * s, th.bg, if (reacting) 0.85f32 else 0.6f32);
-	if (len(words) > 0) {
-		draw_text(&a.u, cv, words, x - words_w, y + (ph - cv.lh) / 2.0f32, th.fg, 0.75f32);
-	};
 	match (r.ears) {
 	case let ears: *opaque =>
 		// ears swing furthest
@@ -383,5 +393,8 @@ fn pet_draw(a: *app, cv: *canvas, th: *theme::theme) u64 = {
 	add_hit(&a.u, action::PET, 0, rest_x - pad, rest_y - head_room, r.w + 2.0f32 * pad, ph + head_room);
 
 	if (hopping || turning) return 1;
-	return pet::next_change(&r.p, now, idle, when.hour);
+	const next = pet::next_change(&r.p, now, idle, when.hour);
+	// wake up in time to look back at the cursor
+	if (staring && (next == 0 || next > r.stare_until - now)) return r.stare_until - now;
+	return next;
 };

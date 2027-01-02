@@ -17,17 +17,8 @@ export type mood = enum u8 {
 	ASLEEP,
 	SNOW,
 	PETTED,
-	// the cursor came close
-	SHY,
-	// something was just opened
-	TERMINAL,
-	BUILD_PANEL,
-	NEW_TAB,
-	FILE,
-	GIT,
-	FIND,
-	PREVIEW,
-	SPLIT,
+	// something big just appeared
+	GASP,
 };
 
 def TYPING_MS: u64 = 1500;
@@ -88,26 +79,13 @@ export fn build_done(p: *pet, ok: bool, now: u64) void = {
 // a commit or a push
 export fn shipped(p: *pet, now: u64) void = react(p, mood::SHIPPED, now, 3500);
 
-// m is one of the "just opened" moods
-export fn opened(p: *pet, m: mood, now: u64) void = {
+// something opened that is worth an open mouth
+export fn opened(p: *pet, now: u64) void = {
 	// news about a build or a push matters more than a panel sliding out
 	if (now < p.until && (p.react == mood::PASSED || p.react == mood::FAILED || p.react == mood::SHIPPED)) {
 		return;
 	};
-	react(p, m, now, 2000);
-};
-
-// What it says about a mood, "" for the ones the face tells well enough.
-export fn phrase(m: mood) str = switch (m) {
-case mood::TERMINAL => yield "terminal!";
-case mood::BUILD_PANEL => yield "build time";
-case mood::NEW_TAB => yield "blank page";
-case mood::FILE => yield "let's read";
-case mood::GIT => yield "git check";
-case mood::FIND => yield "looking...";
-case mood::PREVIEW => yield "pretty!";
-case mood::SPLIT => yield "side by side";
-case => yield "";
+	react(p, mood::GASP, now, 900);
 };
 
 export fn pat(p: *pet, now: u64) void = react(p, mood::PETTED, now, 2500);
@@ -125,10 +103,6 @@ export fn mood_at(p: *pet, now: u64, idle: u64, hour: int, month: int) mood = {
 	if (month == 12) return mood::SNOW;
 	return mood::IDLE;
 };
-
-// only a resting rabbit gets bashful, news and sleep come first
-export fn shy(m: mood, near: bool) mood =
-	if (near && (m == mood::IDLE || m == mood::SNOW)) mood::SHY else m;
 
 export fn blinking(m: mood, now: u64) bool =
 	(m == mood::IDLE || m == mood::SNOW) && now % BLINK_EVERY_MS >= BLINK_EVERY_MS - BLINK_MS;
@@ -150,15 +124,7 @@ export fn face(m: mood, blink: bool) str = {
 	case mood::ASLEEP => yield "૮꒰ ˶- ˕ -˶ ꒱ა zZ";
 	case mood::SNOW => yield "૮꒰ ˶• ༝ •˶ ꒱ა ❄";
 	case mood::PETTED => yield "૮꒰ྀི∩´ ᵕ `∩꒱ྀིა ♡";
-	case mood::SHY => yield "૮꒰ ˶> ᵕ <˶ ꒱ა ♡";
-	case mood::TERMINAL => yield "૮꒰ ˶• ˕ •˶ ꒱ა ✧";
-	case mood::BUILD_PANEL => yield "૮꒰ ˶• ᗜ •˶ ꒱ა";
-	case mood::NEW_TAB => yield "૮꒰ ˶• o •˶ ꒱ა";
-	case mood::FILE => yield "૮꒰ ˶ᵔ ᵕ ᵔ˶ ꒱ა";
-	case mood::GIT => yield "૮꒰ ˶• ˕ •˶ ꒱ა";
-	case mood::FIND => yield "૮꒰ ˶• o •˶ ꒱ა ･･･";
-	case mood::PREVIEW => yield "૮꒰ ˶ˆ ᵕ ˆ˶ ꒱ა ♪";
-	case mood::SPLIT => yield "૮꒰ ˶ᵔ ᗜ ᵔ˶ ꒱ა";
+	case mood::GASP => yield "૮꒰ ˶• o •˶ ꒱ა";
 	};
 };
 
@@ -208,7 +174,7 @@ export fn muzzle(face: str) ((size, size) | void) = {
 
 // ears droop when there is nothing to be cheerful about
 export fn ears_down(m: mood) bool =
-	m == mood::FAILED || m == mood::ASLEEP || m == mood::YAWN || m == mood::SHY;
+	m == mood::FAILED || m == mood::ASLEEP || m == mood::YAWN;
 
 // happy moods jump
 export fn hops(m: mood) bool =

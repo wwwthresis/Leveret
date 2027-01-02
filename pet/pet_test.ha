@@ -63,16 +63,14 @@
 	case void => abort();
 	};
 	assert(muzzle(face(mood::PETTED, false)) is void);
-	assert(shy(mood::IDLE, true) == mood::SHY);
-	assert(shy(mood::FAILED, true) == mood::FAILED);
 };
 
 @test fn opening_things_does_not_hide_news() void = {
 	let p = new();
-	opened(&p, mood::TERMINAL, 100);
-	assert(mood_at(&p, 200, 0, 14, 3) == mood::TERMINAL);
+	opened(&p, 100);
+	assert(mood_at(&p, 200, 0, 14, 3) == mood::GASP);
 	assert(mood_at(&p, 2200, 0, 14, 3) == mood::IDLE);
 	build_done(&p, false, 3000);
-	opened(&p, mood::BUILD_PANEL, 3100);
+	opened(&p, 3100);
 	assert(mood_at(&p, 3200, 0, 14, 3) == mood::FAILED);
 };
