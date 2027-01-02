@@ -10,7 +10,7 @@
 # Leveret
 
 A leveret is a young hare. This one edits code.<br>
-It shows your project as a map, and lets you work right on it.
+Editor, terminal, git, build errors and a map of your code, in one small window.
 
 [Install](#install) &nbsp; [Features](docs/features.md) &nbsp; [Shortcuts](docs/shortcuts.md) &nbsp; [Configuration](docs/configuration.md)
 
